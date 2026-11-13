@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../constants/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../utils/currency_formatter.dart';
+import '../theme/app_spacing.dart';
 
 /// 7-Day Forecourt Sales Trend Chart (PMS & AGO volume and revenue sparkline).
 class Forecourt7DaySalesChart extends StatefulWidget {
@@ -51,7 +52,7 @@ class _Forecourt7DaySalesChartState extends State<Forecourt7DaySalesChart> {
 
     if (data.isEmpty) {
       return Container(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(AppSpacing.xl),
         decoration: BoxDecoration(
           color: isDark ? AppColors.darkCard : AppColors.card,
           borderRadius: BorderRadius.circular(16),
@@ -89,7 +90,7 @@ class _Forecourt7DaySalesChartState extends State<Forecourt7DaySalesChart> {
     final totalWeekRevenue = data.fold(0.0, (sum, d) => sum + d.revenue);
 
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(AppSpacing.md),
       decoration: BoxDecoration(
         color: isDark ? AppColors.darkCard : AppColors.card,
         borderRadius: BorderRadius.circular(16),
@@ -118,12 +119,15 @@ class _Forecourt7DaySalesChartState extends State<Forecourt7DaySalesChart> {
                         padding: const EdgeInsets.all(6),
                         decoration: BoxDecoration(
                           color: AppColors.ok.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: AppRadii.cardRadius,
                         ),
-                        child: const Icon(Icons.show_chart,
-                            size: 18, color: AppColors.ok),
+                        child: Icon(Icons.show_chart,
+                            size: 18,
+                            color: isDark
+                                ? AppColors.darkOkInk
+                                : AppColors.ok),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: AppSpacing.xs),
                       Text(
                         '7-Day Forecourt Sales Trend',
                         style: AppTypography.title(
@@ -146,14 +150,14 @@ class _Forecourt7DaySalesChartState extends State<Forecourt7DaySalesChart> {
               Row(
                 children: [
                   _buildLegendIndicator('PMS', AppColors.emerald),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: AppSpacing.sm),
                   _buildLegendIndicator('AGO', AppColors.accent),
                 ],
               ),
             ],
           ),
 
-          const SizedBox(height: 16),
+          const SizedBox(height: AppSpacing.md),
 
           // Chart Canvas / Interactive Area
           SizedBox(
@@ -185,7 +189,7 @@ class _Forecourt7DaySalesChartState extends State<Forecourt7DaySalesChart> {
             ),
           ),
 
-          const SizedBox(height: 8),
+          const SizedBox(height: AppSpacing.xs),
 
           // X-Axis Day Labels
           Row(
@@ -203,7 +207,7 @@ class _Forecourt7DaySalesChartState extends State<Forecourt7DaySalesChart> {
                             ? AppColors.emerald.withValues(alpha: 0.2)
                             : AppColors.okSurface)
                         : Colors.transparent,
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: AppRadii.controlRadius,
                     border: isSel
                         ? Border.all(color: AppColors.ok, width: 1)
                         : null,
@@ -225,14 +229,14 @@ class _Forecourt7DaySalesChartState extends State<Forecourt7DaySalesChart> {
 
           // Active Touch Detail Drawer
           if (_selectedIndex != null && _selectedIndex! < data.length) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: AppSpacing.sm),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: isDark
                     ? const Color(0xFF141F32)
                     : AppColors.lightBackground,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: AppRadii.cardRadius,
                 border: Border.all(
                     color: isDark ? AppColors.darkLine : AppColors.line),
               ),
@@ -253,7 +257,7 @@ class _Forecourt7DaySalesChartState extends State<Forecourt7DaySalesChart> {
                             color: isDark ? AppColors.emerald : AppColors.okInk,
                             fontWeight: FontWeight.bold),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: AppSpacing.xs),
                       Text(
                         'AGO: ${CurrencyFormatter.formatLitres(data[_selectedIndex!].agoLitres)}',
                         style: TextStyle(
@@ -261,7 +265,7 @@ class _Forecourt7DaySalesChartState extends State<Forecourt7DaySalesChart> {
                             color: isDark ? AppColors.accent : AppColors.bank,
                             fontWeight: FontWeight.bold),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: AppSpacing.xs),
                       Text(
                         CurrencyFormatter.formatNaira(
                             data[_selectedIndex!].revenue),
@@ -337,7 +341,8 @@ class _ForecourtSalesPainter extends CustomPainter {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
     }
 
-    final stepX = size.width / (data.length - 1);
+    final stepX =
+        data.length > 1 ? size.width / (data.length - 1) : size.width;
     final pmsPath = Path();
     final agoPath = Path();
     final pmsAreaPath = Path();
@@ -436,7 +441,9 @@ class _ForecourtSalesPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ForecourtSalesPainter oldDelegate) {
     return oldDelegate.selectedIndex != selectedIndex ||
-        oldDelegate.isDark != isDark;
+        oldDelegate.isDark != isDark ||
+        oldDelegate.maxVal != maxVal ||
+        !identical(oldDelegate.data, data);
   }
 }
 
@@ -470,7 +477,7 @@ class TankDepletionTrendCard extends StatelessWidget {
     final color = product == 'PMS' ? AppColors.emerald : AppColors.accent;
 
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(AppSpacing.md),
       decoration: BoxDecoration(
         color: isDark ? AppColors.darkCard : AppColors.card,
         borderRadius: BorderRadius.circular(14),
@@ -489,7 +496,7 @@ class TankDepletionTrendCard extends StatelessWidget {
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
                       color: color.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: AppRadii.controlRadius,
                     ),
                     child: Text(
                       '$product · $tankCode',
@@ -501,21 +508,28 @@ class TankDepletionTrendCard extends StatelessWidget {
                     ),
                   ),
                   if (isLow) ...[
-                    const SizedBox(width: 8),
+                    const SizedBox(width: AppSpacing.xs),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
-                        color: AppColors.badSurface,
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: AppColors.bad),
+                        color: isDark
+                            ? AppColors.darkBadSurface
+                            : AppColors.badSurface,
+                        borderRadius: AppRadii.badgeRadius,
+                        border: Border.all(
+                            color: isDark
+                                ? AppColors.darkBadInk
+                                : AppColors.bad),
                       ),
-                      child: const Text(
+                      child: Text(
                         'LOW STOCK',
                         style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
-                            color: AppColors.bad),
+                            color: isDark
+                                ? AppColors.darkBadInk
+                                : AppColors.bad),
                       ),
                     ),
                   ],
@@ -534,7 +548,7 @@ class TankDepletionTrendCard extends StatelessWidget {
             ],
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: AppSpacing.sm),
 
           // Horizontal Progress Bar with 20% reorder marker
           Stack(
@@ -559,22 +573,21 @@ class TankDepletionTrendCard extends StatelessWidget {
                   ),
                 ),
               ),
-              // 20% Reorder threshold needle marker
-              Positioned(
-                left: null,
-                right: null,
-                top: 0,
-                bottom: 0,
-                child: LayoutBuilder(
-                  builder: (context, c) {
-                    return Container(); // Marker placeholder
-                  },
+              // Reorder threshold needle marker
+              Positioned.fill(
+                child: Align(
+                  alignment: Alignment(reorderThreshold * 2 - 1, 0),
+                  child: Container(
+                    width: 2,
+                    margin: const EdgeInsets.symmetric(vertical: 2),
+                    color: AppColors.bad,
+                  ),
                 ),
               ),
             ],
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: AppSpacing.sm),
 
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -602,7 +615,9 @@ class TankDepletionTrendCard extends StatelessWidget {
                       style: AppTypography.monoNumeric(
                           fontSize: 13,
                           fontWeight: FontWeight.bold,
-                          color: AppColors.ok)),
+                          color: isDark
+                              ? AppColors.darkOkInk
+                              : AppColors.ok)),
                 ],
               ),
               Column(
@@ -618,8 +633,16 @@ class TankDepletionTrendCard extends StatelessWidget {
                       fontSize: 13,
                       fontWeight: FontWeight.bold,
                       color: variance < -50
-                          ? AppColors.bad
-                          : (variance > 50 ? AppColors.ok : AppColors.muted),
+                          ? (isDark
+                              ? AppColors.darkBadInk
+                              : AppColors.bad)
+                          : (variance > 50
+                              ? (isDark
+                                  ? AppColors.darkOkInk
+                                  : AppColors.ok)
+                              : (isDark
+                                  ? AppColors.darkMuted
+                                  : AppColors.muted)),
                     ),
                   ),
                 ],

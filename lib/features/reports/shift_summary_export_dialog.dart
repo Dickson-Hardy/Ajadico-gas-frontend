@@ -5,6 +5,7 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/ajadico_logo.dart';
 import '../../state/station_app_state.dart';
 import '../../core/widgets/shift_adjustment_ledger.dart';
+import '../../core/theme/app_spacing.dart';
 
 /// Shift Summary Export & Print Modal Dialog (BRD v3 §5.3, §5.5, §6.1)
 ///
@@ -83,12 +84,15 @@ class ShiftSummaryExportDialog extends StatelessWidget {
     buffer.writeln('Item,Amount (NGN)');
     buffer.writeln('Opening Cash Safe,${state.openingCash}');
     buffer.writeln(
-        'Acknowledged Interim Cash Drops,${state.totalAcknowledgedInterimDrops}');
-    buffer.writeln('Verified Cash Receipts,${state.totalVerifiedCashReceipts}');
+        'Interim Cash Drops (Shift Not Yet Verified),${state.totalInterimDropsForSafeReconciliation}');
+    buffer.writeln(
+        'Verified Cash Receipts,${state.totalCashReceiptsForSafeReconciliation}');
     buffer
         .writeln('Approved Cash Expenses,-${state.totalPhysicalCashExpenses}');
     buffer.writeln(
         'Handed Over for Bank Deposit,-${state.totalHandedOverDeposits}');
+    buffer.writeln(
+        'Admin Handovers and Cash Salaries,-${state.otherCashOutflows}');
     buffer.writeln('Expected Closing Safe Cash,${state.expectedClosingCash}');
     buffer.writeln('Actual Physical Counted Cash,${state.totalCountedCash}');
     buffer.writeln('Cash Drawer Variance,${state.cashDrawerVariance}');
@@ -171,13 +175,15 @@ class ShiftSummaryExportDialog extends StatelessWidget {
     buffer.writeln(
         ' Opening Safe:        ${CurrencyFormatter.formatNaira(state.openingCash)}');
     buffer.writeln(
-        ' + Interim Drops:     ${CurrencyFormatter.formatNaira(state.totalAcknowledgedInterimDrops)}');
+        ' + Interim Drops:     ${CurrencyFormatter.formatNaira(state.totalInterimDropsForSafeReconciliation)}');
     buffer.writeln(
-        ' + Cash Receipts:     ${CurrencyFormatter.formatNaira(state.totalVerifiedCashReceipts)}');
+        ' + Cash Receipts:     ${CurrencyFormatter.formatNaira(state.totalCashReceiptsForSafeReconciliation)}');
     buffer.writeln(
         ' - Cash Expenses:     ${CurrencyFormatter.formatNaira(state.totalPhysicalCashExpenses)}');
     buffer.writeln(
         ' - Bank Handover:     ${CurrencyFormatter.formatNaira(state.totalHandedOverDeposits)}');
+    buffer.writeln(
+        ' - Admin/Cash Salary: ${CurrencyFormatter.formatNaira(state.otherCashOutflows)}');
     buffer.writeln(
         ' Expected Closing:    ${CurrencyFormatter.formatNaira(state.expectedClosingCash)}');
     buffer.writeln(
@@ -206,6 +212,96 @@ class ShiftSummaryExportDialog extends StatelessWidget {
     final state = StationAppState.instance;
     final now = DateTime.now();
     final denoms = [1000, 500, 200, 100, 50, 20, 10];
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final toneOk = dark ? AppColors.darkOkInk : AppColors.ok;
+    final toneBad = dark ? AppColors.darkBadInk : AppColors.bad;
+    final toneBlue = dark ? AppColors.darkBankInk : AppColors.bank;
+    final panelColor = dark ? AppColors.darkInput : AppColors.lightBackground;
+    final borderColor = scheme.outlineVariant;
+
+    Widget buildSectionHeader(String title, IconData icon) {
+      return Row(
+        children: [
+          Icon(icon, size: 18, color: scheme.primary),
+          const SizedBox(width: AppSpacing.xs),
+          Expanded(
+            child: Text(
+              title,
+              style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                  color: scheme.onSurface),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      );
+    }
+
+    Widget buildTableHeader(String text) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Text(text,
+            style: TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+                color: scheme.onSurface)),
+      );
+    }
+
+    Widget buildTableCell(String text,
+        {bool isBold = false, Color? textColor}) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+            color: textColor ?? scheme.onSurface,
+          ),
+        ),
+      );
+    }
+
+    Widget buildSummaryRow(String label, String value,
+        {bool isBold = false,
+        bool isGreen = false,
+        bool isRed = false,
+        bool isBlue = false,
+        Color? textColor}) {
+      Color valColor = textColor ?? scheme.onSurface;
+      if (isGreen) valColor = toneOk;
+      if (isRed) valColor = toneBad;
+      if (isBlue) valColor = toneBlue;
+
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+                    color: scheme.onSurface),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            Text(value,
+                style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: valColor)),
+          ],
+        ),
+      );
+    }
 
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -225,7 +321,7 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                 children: [
                   const Icon(Icons.print_outlined,
                       color: Colors.white, size: 24),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: AppSpacing.sm),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -261,7 +357,7 @@ class ShiftSummaryExportDialog extends StatelessWidget {
             // Scrollable Content
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.all(AppSpacing.lg),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -269,15 +365,15 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                     if (state.shiftAdjustments.isNotEmpty) ...[
                       const Text('Shift expenses & non-sale fuel',
                           style: TextStyle(fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: AppSpacing.xs),
                       ShiftAdjustmentLedger(entries: state.shiftAdjustments),
                     ],
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: AppColors.card,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.line),
+                        color: scheme.surface,
+                        borderRadius: AppRadii.dialogRadius,
+                        border: Border.all(color: borderColor),
                       ),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -291,51 +387,51 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                                 const SizedBox(height: 6),
                                 Text(
                                   'Station Code: ${state.currentStationCode} · Forecourt Multi-Tank Branch',
-                                  style: const TextStyle(
-                                      fontSize: 12, color: AppColors.muted),
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      color: scheme.onSurfaceVariant),
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ],
                             ),
                           ),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: AppSpacing.sm),
                           Column(
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
                               Text(
                                 'Auditor: ${state.currentUser.displayName}',
-                                style: const TextStyle(
+                                style: TextStyle(
                                     fontWeight: FontWeight.bold,
                                     fontSize: 13,
-                                    color: AppColors.ink),
+                                    color: scheme.onSurface),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
                               const SizedBox(height: 2),
                               Text(
                                   'Role: ${state.currentUser.role.name.toUpperCase()} · Certified',
-                                  style: const TextStyle(
-                                      fontSize: 12, color: AppColors.ok)),
+                                  style:
+                                      TextStyle(fontSize: 12, color: toneOk)),
                             ],
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppSpacing.md),
 
                     // Section 1: Pump Meter Reconciliation
-                    _buildSectionHeader(
-                        '1. Pump Meter Sales & Litres Reconciliation',
-                        Icons.speed),
-                    const SizedBox(height: 8),
+                    buildSectionHeader(
+                        '1. Meter readings, litres & sales', Icons.speed),
+                    const SizedBox(height: AppSpacing.xs),
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(minWidth: 640),
                         child: Table(
-                          border: TableBorder.all(
-                              color: AppColors.line, width: 0.8),
+                          border:
+                              TableBorder.all(color: borderColor, width: 0.8),
                           columnWidths: const {
                             0: FlexColumnWidth(1.2),
                             1: FlexColumnWidth(1.2),
@@ -346,31 +442,29 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                           },
                           children: [
                             TableRow(
-                              decoration: const BoxDecoration(
-                                  color: AppColors.lightBackground),
+                              decoration: BoxDecoration(color: panelColor),
                               children: [
-                                _buildTableHeader('Pump'),
-                                _buildTableHeader('Product'),
-                                _buildTableHeader('Opening (L)'),
-                                _buildTableHeader('Closing (L)'),
-                                _buildTableHeader('Sold (L)'),
-                                _buildTableHeader('Expected Sales (₦)'),
+                                buildTableHeader('Pump'),
+                                buildTableHeader('Product'),
+                                buildTableHeader('Opening (L)'),
+                                buildTableHeader('Closing (L)'),
+                                buildTableHeader('Sold (L)'),
+                                buildTableHeader('Expected Sales (₦)'),
                               ],
                             ),
                             ...state.nozzles.map((n) => TableRow(
                                   children: [
-                                    _buildTableCell('${n.label}'),
-                                    _buildTableCell(n.productName,
-                                        isBold: true),
-                                    _buildTableCell(
+                                    buildTableCell('${n.label}'),
+                                    buildTableCell(n.productName, isBold: true),
+                                    buildTableCell(
                                         n.openingReading.toStringAsFixed(1)),
-                                    _buildTableCell(
+                                    buildTableCell(
                                         n.closingReading?.toStringAsFixed(1) ??
                                             '—'),
-                                    _buildTableCell(
+                                    buildTableCell(
                                         n.litresSold.toStringAsFixed(1),
                                         isBold: true),
-                                    _buildTableCell(
+                                    buildTableCell(
                                         CurrencyFormatter.formatNaira(
                                             n.salesValue),
                                         isBold: true),
@@ -380,25 +474,25 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppSpacing.md),
 
                     // Section 2: Attendant Remittances
-                    _buildSectionHeader('2. Forecourt Attendant Remittances',
+                    buildSectionHeader('2. Forecourt Attendant Remittances',
                         Icons.people_outline),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppSpacing.xs),
                     if (state.submissions.isEmpty)
                       Container(
                         width: double.infinity,
-                        padding: const EdgeInsets.all(16),
+                        padding: const EdgeInsets.all(AppSpacing.md),
                         decoration: BoxDecoration(
-                          color: AppColors.lightBackground,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: AppColors.line),
+                          color: panelColor,
+                          borderRadius: AppRadii.cardRadius,
+                          border: Border.all(color: borderColor),
                         ),
-                        child: const Text(
+                        child: Text(
                             'No attendant shift remittance closures submitted yet today.',
                             textAlign: TextAlign.center,
-                            style: TextStyle(color: AppColors.muted)),
+                            style: TextStyle(color: scheme.onSurfaceVariant)),
                       )
                     else
                       SingleChildScrollView(
@@ -406,8 +500,8 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(minWidth: 700),
                           child: Table(
-                            border: TableBorder.all(
-                                color: AppColors.line, width: 0.8),
+                            border:
+                                TableBorder.all(color: borderColor, width: 0.8),
                             columnWidths: const {
                               0: FlexColumnWidth(1.8),
                               1: FlexColumnWidth(1.3),
@@ -419,185 +513,194 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                             },
                             children: [
                               TableRow(
-                                decoration: const BoxDecoration(
-                                    color: AppColors.lightBackground),
+                                decoration: BoxDecoration(color: panelColor),
                                 children: [
-                                  _buildTableHeader('Attendant'),
-                                  _buildTableHeader('Expected (₦)'),
-                                  _buildTableHeader('Cash (₦)'),
-                                  _buildTableHeader('POS / Bank (₦)'),
-                                  _buildTableHeader('Credit (₦)'),
-                                  _buildTableHeader('Variance (₦)'),
-                                  _buildTableHeader('Status'),
+                                  buildTableHeader('Attendant'),
+                                  buildTableHeader('Expected (₦)'),
+                                  buildTableHeader('Cash (₦)'),
+                                  buildTableHeader('POS / Bank (₦)'),
+                                  buildTableHeader('Credit (₦)'),
+                                  buildTableHeader('Variance (₦)'),
+                                  buildTableHeader('Status'),
                                 ],
                               ),
                               ...state.submissions.map((sub) => TableRow(
                                     children: [
-                                      _buildTableCell(sub.attendantName,
+                                      buildTableCell(sub.attendantName,
                                           isBold: true),
-                                      _buildTableCell(
+                                      buildTableCell(
                                           CurrencyFormatter.formatNaira(
                                               sub.expectedSalesValue)),
-                                      _buildTableCell(
+                                      buildTableCell(
                                           CurrencyFormatter.formatNaira(
                                               sub.cashDeclared)),
-                                      _buildTableCell(
+                                      buildTableCell(
                                           CurrencyFormatter.formatNaira(
                                               sub.posCardDeclared +
                                                   sub.posTransferDeclared +
                                                   sub.bankTransferDeclared)),
-                                      _buildTableCell(
+                                      buildTableCell(
                                           CurrencyFormatter.formatNaira(
                                               sub.creditSalesDeclared)),
-                                      _buildTableCell(
+                                      buildTableCell(
                                         CurrencyFormatter.formatVariance(
                                             sub.variance),
                                         textColor: sub.variance < 0
-                                            ? AppColors.bad
+                                            ? toneBad
                                             : (sub.variance > 0
-                                                ? AppColors.ok
-                                                : AppColors.ink),
+                                                ? toneOk
+                                                : scheme.onSurface),
                                         isBold: true,
                                       ),
-                                      _buildTableCell(sub.status),
+                                      buildTableCell(sub.status),
                                     ],
                                   )),
                             ],
                           ),
                         ),
                       ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppSpacing.md),
 
                     // Section 3: Cash Safe Reconciliation & Denominations
-                    _buildSectionHeader(
+                    buildSectionHeader(
                         '3. Cashier Safe & Physical Denomination Count',
                         Icons.point_of_sale),
-                    const SizedBox(height: 8),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Safe Equation
-                        Expanded(
-                          flex: 3,
-                          child: Container(
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: AppColors.card,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: AppColors.line),
-                            ),
-                            child: Column(
-                              children: [
-                                _buildSummaryRow(
-                                    'Opening Safe Balance:',
-                                    CurrencyFormatter.formatNaira(
-                                        state.openingCash)),
-                                _buildSummaryRow(
-                                    '+ Acknowledged Interim Drops:',
-                                    CurrencyFormatter.formatNaira(
-                                        state.totalAcknowledgedInterimDrops),
-                                    isGreen: true),
-                                _buildSummaryRow(
-                                    '+ Verified Cash Receipts:',
-                                    CurrencyFormatter.formatNaira(
-                                        state.totalVerifiedCashReceipts),
-                                    isGreen: true),
-                                _buildSummaryRow(
-                                    '- Approved Cash Expenses:',
-                                    CurrencyFormatter.formatNaira(
-                                        state.totalPhysicalCashExpenses),
-                                    isRed: true),
-                                _buildSummaryRow(
-                                    '- Bank Deposit Handover:',
-                                    CurrencyFormatter.formatNaira(
-                                        state.totalHandedOverDeposits),
-                                    isBlue: true),
-                                const Divider(color: AppColors.line),
-                                _buildSummaryRow(
-                                    'Target Expected Closing Safe:',
-                                    CurrencyFormatter.formatNaira(
-                                        state.expectedClosingCash),
-                                    isBold: true),
-                                _buildSummaryRow(
-                                    'Actual Physical Count:',
-                                    CurrencyFormatter.formatNaira(
-                                        state.totalCountedCash),
-                                    isBold: true),
-                                _buildSummaryRow(
-                                  'Drawer Variance:',
-                                  CurrencyFormatter.formatVariance(
-                                      state.cashDrawerVariance),
-                                  isBold: true,
-                                  textColor: state.cashDrawerVariance < 0
-                                      ? AppColors.bad
-                                      : (state.cashDrawerVariance > 0
-                                          ? AppColors.ok
-                                          : AppColors.ink),
-                                ),
-                              ],
-                            ),
-                          ),
+                    const SizedBox(height: AppSpacing.xs),
+                    LayoutBuilder(builder: (context, constraints) {
+                      final safeCard = Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: scheme.surface,
+                          borderRadius: AppRadii.cardRadius,
+                          border: Border.all(color: borderColor),
                         ),
-                        const SizedBox(width: 14),
-
-                        // Denomination Table
-                        Expanded(
-                          flex: 2,
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(minWidth: 260),
-                              child: Table(
-                                border: TableBorder.all(
-                                    color: AppColors.line, width: 0.8),
-                                columnWidths: const {
-                                  0: FlexColumnWidth(1.2),
-                                  1: FlexColumnWidth(1.0),
-                                  2: FlexColumnWidth(1.6),
-                                },
+                        child: Column(
+                          children: [
+                            buildSummaryRow(
+                                'Opening Safe Balance:',
+                                CurrencyFormatter.formatNaira(
+                                    state.openingCash)),
+                            buildSummaryRow(
+                                '+ Interim Drops (unverified shift):',
+                                CurrencyFormatter.formatNaira(state
+                                    .totalInterimDropsForSafeReconciliation),
+                                isGreen: true),
+                            buildSummaryRow(
+                                '+ Verified Cash Receipts:',
+                                CurrencyFormatter.formatNaira(state
+                                    .totalCashReceiptsForSafeReconciliation),
+                                isGreen: true),
+                            buildSummaryRow(
+                                '- Approved Cash Expenses:',
+                                CurrencyFormatter.formatNaira(
+                                    state.totalPhysicalCashExpenses),
+                                isRed: true),
+                            buildSummaryRow(
+                                '- Bank Deposit Handover:',
+                                CurrencyFormatter.formatNaira(
+                                    state.totalHandedOverDeposits),
+                                isBlue: true),
+                            buildSummaryRow(
+                                '- Admin Handovers / Cash Salaries:',
+                                CurrencyFormatter.formatNaira(
+                                    state.otherCashOutflows),
+                                isRed: true),
+                            Divider(color: borderColor),
+                            buildSummaryRow(
+                                'Target Expected Closing Safe:',
+                                CurrencyFormatter.formatNaira(
+                                    state.expectedClosingCash),
+                                isBold: true),
+                            buildSummaryRow(
+                                'Actual Physical Count:',
+                                CurrencyFormatter.formatNaira(
+                                    state.totalCountedCash),
+                                isBold: true),
+                            buildSummaryRow(
+                              'Drawer Variance:',
+                              CurrencyFormatter.formatVariance(
+                                  state.cashDrawerVariance),
+                              isBold: true,
+                              textColor: state.cashDrawerVariance < 0
+                                  ? toneBad
+                                  : (state.cashDrawerVariance > 0
+                                      ? toneOk
+                                      : scheme.onSurface),
+                            ),
+                          ],
+                        ),
+                      );
+                      final denomCard = SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minWidth: 260),
+                          child: Table(
+                            border:
+                                TableBorder.all(color: borderColor, width: 0.8),
+                            columnWidths: const {
+                              0: FlexColumnWidth(1.2),
+                              1: FlexColumnWidth(1.0),
+                              2: FlexColumnWidth(1.6),
+                            },
+                            children: [
+                              TableRow(
+                                decoration: BoxDecoration(color: panelColor),
                                 children: [
-                                  TableRow(
-                                    decoration: const BoxDecoration(
-                                        color: AppColors.lightBackground),
-                                    children: [
-                                      _buildTableHeader('Note'),
-                                      _buildTableHeader('Count'),
-                                      _buildTableHeader('Total (₦)'),
-                                    ],
-                                  ),
-                                  ...denoms.map((d) {
-                                    final count = state.cashCounts[d] ?? 0;
-                                    return TableRow(
-                                      children: [
-                                        _buildTableCell('₦$d'),
-                                        _buildTableCell('$count'),
-                                        _buildTableCell(
-                                            CurrencyFormatter.formatNaira(
-                                                d * count.toDouble())),
-                                      ],
-                                    );
-                                  }),
+                                  buildTableHeader('Note'),
+                                  buildTableHeader('Count'),
+                                  buildTableHeader('Total (₦)'),
                                 ],
                               ),
-                            ),
+                              ...denoms.map((d) {
+                                final count = state.cashCounts[d] ?? 0;
+                                return TableRow(
+                                  children: [
+                                    buildTableCell(
+                                        CurrencyFormatter.formatNaira(d)),
+                                    buildTableCell('$count'),
+                                    buildTableCell(
+                                        CurrencyFormatter.formatNaira(
+                                            d * count.toDouble())),
+                                  ],
+                                );
+                              }),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
+                      );
+                      if (constraints.maxWidth < 560) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            safeCard,
+                            const SizedBox(height: 14),
+                            denomCard,
+                          ],
+                        );
+                      }
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(flex: 3, child: safeCard),
+                          const SizedBox(width: 14),
+                          Expanded(flex: 2, child: denomCard),
+                        ],
+                      );
+                    }),
+                    const SizedBox(height: AppSpacing.md),
 
                     // Section 4: Underground Storage Tanks
-                    _buildSectionHeader(
+                    buildSectionHeader(
                         '4. Underground Tanks (UST) Physical Dips & Ullage',
                         Icons.propane_tank_outlined),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppSpacing.xs),
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(minWidth: 720),
                         child: Table(
-                          border: TableBorder.all(
-                              color: AppColors.line, width: 0.8),
+                          border:
+                              TableBorder.all(color: borderColor, width: 0.8),
                           columnWidths: const {
                             0: FlexColumnWidth(1.0),
                             1: FlexColumnWidth(1.0),
@@ -609,40 +712,39 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                           },
                           children: [
                             TableRow(
-                              decoration: const BoxDecoration(
-                                  color: AppColors.lightBackground),
+                              decoration: BoxDecoration(color: panelColor),
                               children: [
-                                _buildTableHeader('Tank Code'),
-                                _buildTableHeader('Fuel'),
-                                _buildTableHeader('Capacity (L)'),
-                                _buildTableHeader('Physical Dip (L)'),
-                                _buildTableHeader('Calculated (L)'),
-                                _buildTableHeader('Variance (L)'),
-                                _buildTableHeader('Ullage (L)'),
+                                buildTableHeader('Tank Code'),
+                                buildTableHeader('Fuel'),
+                                buildTableHeader('Capacity (L)'),
+                                buildTableHeader('Physical Dip (L)'),
+                                buildTableHeader('Calculated (L)'),
+                                buildTableHeader('Variance (L)'),
+                                buildTableHeader('Ullage (L)'),
                               ],
                             ),
                             ...state.tanks.map((t) => TableRow(
                                   children: [
-                                    _buildTableCell(t.code, isBold: true),
-                                    _buildTableCell(t.product),
-                                    _buildTableCell(
+                                    buildTableCell(t.code, isBold: true),
+                                    buildTableCell(t.product),
+                                    buildTableCell(
                                         CurrencyFormatter.formatLitres(
                                             t.capacity)),
-                                    _buildTableCell(
+                                    buildTableCell(
                                         CurrencyFormatter.formatLitres(
                                             t.physicalDip),
                                         isBold: true),
-                                    _buildTableCell(
+                                    buildTableCell(
                                         CurrencyFormatter.formatLitres(
                                             t.bookStock)),
-                                    _buildTableCell(
+                                    buildTableCell(
                                       '${t.variance >= 0 ? '+' : '−'}${CurrencyFormatter.formatLitres(t.variance.abs())}',
                                       textColor: t.hasDeficit
-                                          ? AppColors.bad
-                                          : AppColors.ink,
+                                          ? toneBad
+                                          : scheme.onSurface,
                                       isBold: true,
                                     ),
-                                    _buildTableCell(
+                                    buildTableCell(
                                         CurrencyFormatter.formatLitres(
                                             t.capacity - t.physicalDip)),
                                   ],
@@ -651,15 +753,15 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: AppSpacing.lg),
 
                     // Signatures Block
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: AppColors.lightBackground,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppColors.line),
+                        color: panelColor,
+                        borderRadius: AppRadii.cardRadius,
+                        border: Border.all(color: borderColor),
                       ),
                       child: LayoutBuilder(
                         builder: (context, constraints) {
@@ -667,14 +769,15 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(role,
-                                      style: const TextStyle(
-                                          fontSize: 12,
-                                          color: AppColors.muted)),
-                                  const SizedBox(height: 24),
-                                  const Text('Sign: __________________________',
                                       style: TextStyle(
                                           fontSize: 12,
-                                          fontWeight: FontWeight.bold)),
+                                          color: scheme.onSurfaceVariant)),
+                                  const SizedBox(height: AppSpacing.xl),
+                                  Text('Sign: __________________________',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: scheme.onSurface)),
                                 ],
                               );
                           const roles = [
@@ -685,12 +788,12 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                           return Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text('CERTIFICATION & AUDIT SIGN-OFF:',
+                              Text('CERTIFICATION & AUDIT SIGN-OFF:',
                                   style: TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 13,
-                                      color: AppColors.ink)),
-                              const SizedBox(height: 16),
+                                      color: scheme.onSurface)),
+                              const SizedBox(height: AppSpacing.md),
                               if (constraints.maxWidth < 700)
                                 ...roles.map(
                                   (role) => Padding(
@@ -726,11 +829,11 @@ class ShiftSummaryExportDialog extends StatelessWidget {
             // Bottom Actions Bar
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-              decoration: const BoxDecoration(
-                color: AppColors.card,
-                border: Border(top: BorderSide(color: AppColors.border)),
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                border: Border(top: BorderSide(color: borderColor)),
                 borderRadius:
-                    BorderRadius.vertical(bottom: Radius.circular(16)),
+                    const BorderRadius.vertical(bottom: Radius.circular(16)),
               ),
               child: Wrap(
                 spacing: 10,
@@ -791,84 +894,6 @@ class ShiftSummaryExportDialog extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildSectionHeader(String title, IconData icon) {
-    return Row(
-      children: [
-        Icon(icon, size: 18, color: AppColors.primary),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            title,
-            style: const TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 14,
-                color: AppColors.ink),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildTableHeader(String text) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      child: Text(text,
-          style: const TextStyle(
-              fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.ink)),
-    );
-  }
-
-  Widget _buildTableCell(String text, {bool isBold = false, Color? textColor}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-          color: textColor ?? AppColors.ink,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSummaryRow(String label, String value,
-      {bool isBold = false,
-      bool isGreen = false,
-      bool isRed = false,
-      bool isBlue = false,
-      Color? textColor}) {
-    Color valColor = textColor ?? AppColors.ink;
-    if (isGreen) valColor = AppColors.ok;
-    if (isRed) valColor = AppColors.bad;
-    if (isBlue) valColor = AppColors.bank;
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-                  color: AppColors.ink),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Text(value,
-              style: TextStyle(
-                  fontSize: 13, fontWeight: FontWeight.bold, color: valColor)),
-        ],
       ),
     );
   }

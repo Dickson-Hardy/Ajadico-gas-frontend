@@ -21,6 +21,7 @@ class SyncStatusInfo {
   final bool isSyncing;
   final int pendingCount;
   final int failedCount;
+  final int deadCount;
   final DateTime? lastSyncedAt;
   final String? activeItemTitle;
 
@@ -29,11 +30,13 @@ class SyncStatusInfo {
     required this.isSyncing,
     required this.pendingCount,
     required this.failedCount,
+    this.deadCount = 0,
     this.lastSyncedAt,
     this.activeItemTitle,
   });
 
-  bool get isAllSynced => pendingCount == 0 && failedCount == 0;
+  bool get isAllSynced =>
+      pendingCount == 0 && failedCount == 0 && deadCount == 0;
 }
 
 /// Offline-First Forecourt Sync Engine (BRD §2, §4, §5)
@@ -44,23 +47,49 @@ class OfflineSyncService extends ChangeNotifier {
   OfflineSyncService._internal() : _repository = SupabaseRepository.instance {
     _isOnline = _repository.isConnected;
     _startPeriodicConnectivityCheck();
-    _initPrefs();
+    _ready = _initPrefs();
   }
 
   @visibleForTesting
   OfflineSyncService.forTesting(
       {required SupabaseRepository repository,
+      Future<bool> Function(String)? persist,
       required Future<bool> Function(SyncQueueItem, SupabaseRepository)
           dispatch})
       : _repository = repository,
         _testDispatch = dispatch {
     if (kReleaseMode) throw StateError('Test sync services are disabled');
+    _ready = _initPrefs();
+    _testPersist = persist;
   }
   final SupabaseRepository _repository;
   Future<bool> Function(SyncQueueItem, SupabaseRepository)? _testDispatch;
+  Future<bool> Function(String)? _testPersist;
 
   static const String _prefsKey = 'offline_sync_queue';
   SharedPreferences? _prefs;
+  late final Future<void> _ready;
+  Future<void> _lastWrite = Future<void>.value();
+
+  /// Consecutive server rejections tolerated before a record is parked for
+  /// manual review instead of being retried forever.
+  static const int maxServerRejections = 5;
+
+  /// Exponential backoff: 15s, 30s, 60s, 120s ... capped at 15 minutes.
+  static const Duration maxRetryBackoff = Duration(minutes: 15);
+
+  /// First retry delay; it doubles with every further attempt.
+  @visibleForTesting
+  static Duration retryBackoffBase = const Duration(seconds: 15);
+
+  static Duration backoffFor(int attempt) {
+    final exponent = attempt < 1 ? 1 : (attempt > 16 ? 16 : attempt);
+    final seconds = retryBackoffBase.inSeconds * (1 << (exponent - 1));
+    return Duration(
+        seconds: seconds > maxRetryBackoff.inSeconds
+            ? maxRetryBackoff.inSeconds
+            : seconds);
+  }
 
   Future<void> _initPrefs() async {
     _prefs = await SharedPreferences.getInstance();
@@ -89,23 +118,25 @@ class OfflineSyncService extends ChangeNotifier {
         }
         _queue.clear();
         _queue.addAll(diskItems);
-        _saveToDisk();
         notifyListeners();
-        if (_isOnline && pendingCount > 0) {
-          triggerSync();
-        }
       } catch (e) {
         debugPrint('Error loading sync queue: $e');
+        rethrow;
       }
-    } else if (_queue.isNotEmpty) {
-      _saveToDisk();
     }
   }
 
-  void _saveToDisk() {
-    if (_prefs == null) return;
+  Future<void> _saveToDisk() {
     final jsonString = json.encode(_queue.map((e) => e.toJson()).toList());
-    _prefs!.setString(_prefsKey, jsonString);
+    final write = _lastWrite.catchError((Object _) {}).then((_) async {
+      await _ready;
+      if (!await (_testPersist?.call(jsonString) ??
+          _prefs!.setString(_prefsKey, jsonString))) {
+        throw StateError('Could not save the offline queue. Please retry.');
+      }
+    });
+    _lastWrite = write;
+    return write;
   }
 
   final List<SyncQueueItem> _queue = [];
@@ -114,6 +145,7 @@ class OfflineSyncService extends ChangeNotifier {
   DateTime? _lastSyncedAt;
   String? _activeItemTitle;
   Timer? _heartbeatTimer;
+  bool _probing = false;
   String? _ownerProfileId;
   String? _ownerAuthUserId;
   String? _ownerStationId;
@@ -154,6 +186,8 @@ class OfflineSyncService extends ChangeNotifier {
       _queue.where((e) => e.status == SyncItemStatus.pending).length;
   int get failedCount =>
       _queue.where((e) => e.status == SyncItemStatus.failed).length;
+  int get deadCount =>
+      _queue.where((e) => e.status == SyncItemStatus.dead).length;
   DateTime? get lastSyncedAt => _lastSyncedAt;
 
   SyncStatusInfo get statusInfo => SyncStatusInfo(
@@ -161,6 +195,7 @@ class OfflineSyncService extends ChangeNotifier {
         isSyncing: _isSyncing,
         pendingCount: pendingCount,
         failedCount: failedCount,
+        deadCount: deadCount,
         lastSyncedAt: _lastSyncedAt,
         activeItemTitle: _activeItemTitle,
       );
@@ -197,7 +232,8 @@ class OfflineSyncService extends ChangeNotifier {
       id: explicitId ??
           generateIdempotencyKey(actionType.name.substring(0, 3).toUpperCase()),
       actionType: actionType,
-      payload: payload,
+      payload:
+          Map<String, dynamic>.from(json.decode(json.encode(payload)) as Map),
       createdAt: DateTime.now(),
       ownerProfileId: originatingOwner.profileId,
       ownerAuthUserId: originatingOwner.authUserId,
@@ -206,7 +242,13 @@ class OfflineSyncService extends ChangeNotifier {
     );
 
     _queue.add(item);
-    _saveToDisk();
+    try {
+      await _ready;
+      await _saveToDisk();
+    } catch (_) {
+      _queue.remove(item);
+      rethrow;
+    }
     notifyListeners();
 
     // If online, immediately attempt synchronization
@@ -218,17 +260,74 @@ class OfflineSyncService extends ChangeNotifier {
   }
 
   /// Trigger synchronization of all pending items in FIFO order
+  Future<void> discardEvidence(
+      {required String bucket,
+      required String path,
+      required QueueOwner owner}) async {
+    if (_disposed) throw StateError('The sync service has been closed');
+    await _ready;
+    final removed = <({int index, SyncQueueItem item})>[];
+    for (var index = 0; index < _queue.length; index++) {
+      final item = _queue[index];
+      if (item.belongsTo(owner.profileId, owner.authUserId, owner.stationId) &&
+          (item.actionType == SyncActionType.evidencePhotoUpload ||
+              item.actionType == SyncActionType.evidencePhoto) &&
+          item.payload['bucket'] == bucket &&
+          item.payload['path'] == path &&
+          item.status != SyncItemStatus.syncing) {
+        removed.add((index: index, item: item));
+      }
+    }
+    final cleanup = SyncQueueItem(
+        id: generateIdempotencyKey('DEL'),
+        actionType: SyncActionType.evidencePhotoDelete,
+        payload: {'bucket': bucket, 'path': path},
+        createdAt: DateTime.now(),
+        ownerProfileId: owner.profileId,
+        ownerAuthUserId: owner.authUserId,
+        ownerStationId: owner.stationId);
+    // Cancellation and cleanup are one persisted edit. On failure, preserve
+    // the selected photo's original upload and leave no deletion behind.
+    for (final entry in removed) {
+      _queue.remove(entry.item);
+    }
+    _queue.add(cleanup);
+    try {
+      await _saveToDisk();
+    } catch (_) {
+      _queue.remove(cleanup);
+      for (final entry in removed) {
+        if (!_queue.contains(entry.item)) {
+          _queue.insert(min(entry.index, _queue.length), entry.item);
+        }
+      }
+      rethrow;
+    }
+    notifyListeners();
+    if (_isOnline && !_isSyncing) unawaited(triggerSync());
+  }
+
+  /// Trigger synchronization of all pending items in FIFO order
   Future<void> triggerSync() async {
     if (_disposed || _isSyncing || !_isOnline) return;
+    _isSyncing = true;
+    try {
+      await _ready;
+    } catch (_) {
+      _isSyncing = false;
+      rethrow;
+    }
 
+    final now = DateTime.now();
     final pendingItems = _queue
-        .where((e) =>
-            e.status == SyncItemStatus.pending ||
-            e.status == SyncItemStatus.failed)
+        .where((e) => e.status != SyncItemStatus.completed)
         .where(_mayReplay)
         .toList();
 
-    if (pendingItems.isEmpty) return;
+    if (pendingItems.isEmpty) {
+      _isSyncing = false;
+      return;
+    }
 
     _isSyncing = true;
     notifyListeners();
@@ -241,52 +340,94 @@ class OfflineSyncService extends ChangeNotifier {
       return;
     }
 
-    for (final item in pendingItems) {
-      if (!_isOnline || generation != _sessionGeneration || !_mayReplay(item))
-        break;
+    try {
+      for (final item in pendingItems) {
+        if (!_queue.contains(item)) continue;
+        if (item.status == SyncItemStatus.dead ||
+            (item.nextAttemptAt?.isAfter(now) ?? false)) break;
+        if (!_isOnline || generation != _sessionGeneration || !_mayReplay(item))
+          break;
 
-      item.status = SyncItemStatus.syncing;
-      item.lastAttemptedAt = DateTime.now();
-      _activeItemTitle = item.humanTitle;
-      notifyListeners();
+        item.status = SyncItemStatus.syncing;
+        item.lastAttemptedAt = DateTime.now();
+        _activeItemTitle = item.humanTitle;
+        notifyListeners();
 
-      try {
-        final success = await (_testDispatch?.call(item, repo) ??
-            _dispatchItem(item, repo));
+        try {
+          final success = await (_testDispatch?.call(item, repo) ??
+              _dispatchItem(item, repo));
 
-        if (success) {
-          item.status = SyncItemStatus.completed;
-          item.lastError = null;
-          _lastSyncedAt = DateTime.now();
-          // Remove completed item from active queue
-          _queue.remove(item);
-        } else {
-          item.status = SyncItemStatus.failed;
-          item.retryCount += 1;
-          item.lastError = 'Remote persistence rejected transaction';
+          if (success) {
+            item.status = SyncItemStatus.completed;
+            item.lastError = null;
+            item.rejectionCount = 0;
+            item.nextAttemptAt = null;
+            _lastSyncedAt = DateTime.now();
+            // Remove completed item from active queue
+            _queue.remove(item);
+          } else {
+            // The server refused the transaction: count it towards the
+            // dead-letter budget and back off before the next attempt.
+            item.retryCount += 1;
+            item.rejectionCount += 1;
+            if (item.rejectionCount >= maxServerRejections) {
+              item.status = SyncItemStatus.dead;
+              item.nextAttemptAt = null;
+              item.lastError =
+                  'Rejected by the server ${item.rejectionCount} times. Automatic sync stopped for this record.';
+            } else {
+              item.status = SyncItemStatus.failed;
+              item.nextAttemptAt =
+                  DateTime.now().add(backoffFor(item.rejectionCount));
+              item.lastError = 'Remote persistence rejected transaction';
+            }
+          }
+        } catch (e) {
+          final errStr = e.toString().toLowerCase();
+          final isNetworkError = errStr.contains('socket') ||
+              errStr.contains('connection') ||
+              errStr.contains('network') ||
+              errStr.contains('clientexception') ||
+              errStr.contains('failed host lookup');
+
+          if (isNetworkError) {
+            _isOnline = false;
+            item.status = SyncItemStatus.failed;
+            item.retryCount += 1;
+            item.lastError = e.toString();
+            item.nextAttemptAt =
+                DateTime.now().add(backoffFor(item.retryCount));
+          } else {
+            // Server / schema rejection: count against dead-letter budget so failed writes don't loop endlessly
+            item.retryCount += 1;
+            item.rejectionCount += 1;
+            if (item.rejectionCount >= maxServerRejections) {
+              item.status = SyncItemStatus.dead;
+              item.nextAttemptAt = null;
+              item.lastError =
+                  'Rejected by the server ${item.rejectionCount} times. Automatic sync stopped.';
+            } else {
+              item.status = SyncItemStatus.failed;
+              item.nextAttemptAt =
+                  DateTime.now().add(backoffFor(item.rejectionCount));
+              item.lastError = e.toString();
+            }
+          }
         }
-      } catch (e) {
-        item.status = SyncItemStatus.failed;
-        item.retryCount += 1;
-        item.lastError = e.toString();
-        // If network error occurred, assume offline
-        if (e.toString().toLowerCase().contains('socket') ||
-            e.toString().toLowerCase().contains('connection') ||
-            e.toString().toLowerCase().contains('network')) {
-          _isOnline = false;
-        }
+
+        await _saveToDisk();
+        notifyListeners();
+        // Do not run dependent writes past a failed parent transaction.
+        if (item.status != SyncItemStatus.completed) break;
+        // Brief debounce between queue items
+        await Future.delayed(const Duration(milliseconds: 300));
       }
-
-      _saveToDisk();
+    } finally {
+      await repo.closeSessionSnapshot();
+      _isSyncing = false;
+      _activeItemTitle = null;
       notifyListeners();
-      // Brief debounce between queue items
-      await Future.delayed(const Duration(milliseconds: 300));
     }
-
-    await repo.closeSessionSnapshot();
-    _isSyncing = false;
-    _activeItemTitle = null;
-    notifyListeners();
     if (generation != _sessionGeneration && _isOnline) unawaited(triggerSync());
   }
 
@@ -343,6 +484,8 @@ class OfflineSyncService extends ChangeNotifier {
 
       case SyncActionType.evidencePhotoUpload:
         return await repo.syncEvidencePhotoPayload(p);
+      case SyncActionType.evidencePhotoDelete:
+        return await repo.deleteUnusedEvidence(p);
 
       case SyncActionType.evidencePhoto:
         return await repo.syncEvidencePhotoPayload(p);
@@ -373,19 +516,36 @@ class OfflineSyncService extends ChangeNotifier {
 
       case SyncActionType.creditCustomerCreate:
         return await repo.syncCreditCustomerCreatePayload(p);
+
+      case SyncActionType.staffCreate:
+        return await repo.syncStaffCreatePayload(p);
+
+      case SyncActionType.unknown:
+        // Never replay a record whose intent this build cannot express.
+        return false;
     }
   }
 
-  /// Retry all failed items manually
+  /// Retry failed and dead-lettered items manually
   void retryFailedItems() {
     for (final item in _queue) {
-      if (item.status == SyncItemStatus.failed) {
+      if (item.status == SyncItemStatus.failed ||
+          item.status == SyncItemStatus.dead) {
         item.status = SyncItemStatus.pending;
+        item.rejectionCount = 0;
+        item.nextAttemptAt = null;
       }
     }
     _saveToDisk();
     notifyListeners();
     triggerSync();
+  }
+
+  /// Clear all queued and failed items
+  void clearQueue() {
+    _queue.clear();
+    _saveToDisk();
+    notifyListeners();
   }
 
   /// Clear completed items
@@ -399,9 +559,25 @@ class OfflineSyncService extends ChangeNotifier {
     _heartbeatTimer?.cancel();
     _heartbeatTimer =
         Timer.periodic(const Duration(seconds: 15), (timer) async {
-      // Check live connection status if repository is active
-      final repo = _repository;
-      final connected = repo.isConnected;
+      if (_disposed || _probing) return;
+      final hasWork = pendingCount > 0 || failedCount > 0;
+      if (!hasWork) {
+        // Nothing to drain: only refresh the coarse online/offline signal
+        // occasionally so an idle tablet is not polling the API.
+        final last = _repository.lastProbeAt;
+        final stale = last == null ||
+            DateTime.now().difference(last) > const Duration(minutes: 1);
+        if (!stale && _isOnline) return;
+      }
+      _probing = true;
+      bool connected;
+      try {
+        connected = await _repository.probeConnectivity();
+      } catch (_) {
+        connected = false;
+      } finally {
+        _probing = false;
+      }
       if (connected != _isOnline) {
         _isOnline = connected;
         notifyListeners();
@@ -412,6 +588,11 @@ class OfflineSyncService extends ChangeNotifier {
         unawaited(triggerSync());
       }
     });
+  }
+
+  @visibleForTesting
+  void stopPeriodicCheckForTesting() {
+    _heartbeatTimer?.cancel();
   }
 
   @override

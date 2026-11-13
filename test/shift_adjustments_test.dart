@@ -191,7 +191,7 @@ void main() {
       await tester.ensureVisible(find.text('Submit expense for approval'));
       await tester.tap(find.text('Submit expense for approval'));
       await tester.pump();
-      expect(find.textContaining('Choose a category'), findsOneWidget);
+      expect(find.textContaining('Choose an expense category'), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
     await mount(PumpExpenseScreen(onBack: () {}, onSuccess: () => saved = true),
@@ -272,7 +272,7 @@ void main() {
       const Size(320, 568)
     ]) {
       await mount(home(), size, scale: size.width == 320 ? 1.3 : 1);
-      await tester.ensureVisible(find.text('4. Expenses & non-sale fuel'));
+      await tester.ensureVisible(find.text('Expenses & other fuel use'));
       await tester.pumpAndSettle();
       expect(find.text('Awaiting approval'), findsNWidgets(4));
       expect(tester.takeException(), isNull);
@@ -282,7 +282,7 @@ void main() {
       if (size.width == 390) await capture('01-shift-expense-ledger');
     }
     await mount(home(), const Size(390, 844), dark: true);
-    await tester.ensureVisible(find.text('4. Expenses & non-sale fuel'));
+    await tester.ensureVisible(find.text('Expenses & other fuel use'));
     await tester.pumpAndSettle();
     await capture('02-shift-expense-ledger-dark');
     state.setCurrentUser(const UserProfile(

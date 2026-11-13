@@ -69,6 +69,8 @@ void main() {
         closingReading: 45002250.11,
         pricePerLitre: 1200,
         isOpeningConfirmed: true));
+    final assignedPumps = List<NozzleItem>.of(state.nozzles);
+    state.setAssignedShiftForTesting(pumps: assignedPumps);
     // Older-shift submissions must not appear in the current ledger or totals.
     final older = await state.recordInterimCashDrop(amount: 999);
     expect(older, isNotNull);
@@ -79,6 +81,7 @@ void main() {
         role: UserRole.attendant,
         stationName: 'Test station'));
     state.setCurrentUser(user);
+    state.setAssignedShiftForTesting(pumps: assignedPumps);
     for (final amount in [100000.0, 500000.0, 300000.0, 200000.0, 90000.0]) {
       final drop = await state.recordInterimCashDrop(amount: amount);
       expect(drop, isNotNull);
@@ -132,8 +135,8 @@ void main() {
       const Size(320, 568)
     ]) {
       await mount(size, scale: size.width == 320 ? 1.3 : 1);
-      expect(find.text('My Shift'), findsOneWidget);
-      expect(find.text('45001250.11 L'), findsOneWidget);
+      expect(find.text('Your shift'), findsOneWidget);
+      expect(find.text('45001250.110 L'), findsOneWidget);
       expect(find.textContaining('Submission 5'), findsOneWidget);
       expect(find.textContaining('₦999'), findsNothing);
       await tester.ensureVisible(find.text('Record closing readings'));
@@ -147,7 +150,8 @@ void main() {
         await tester.enterText(find.byType(TextField).first, '0');
         await tester.tap(find.text('Submit Drop to Cashier'));
         await tester.pump();
-        expect(find.text('Please enter a valid drop amount.'), findsOneWidget);
+        expect(
+            find.text('Enter a valid drop amount in naira.'), findsOneWidget);
         await tester.tap(find.text('Cancel'));
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text('Add POS / transfer'));
@@ -158,7 +162,7 @@ void main() {
         await tester.tap(find.text('Cancel'));
         await tester.pumpAndSettle();
       }
-      await tester.ensureVisible(find.text('Shift reconciliation'));
+      await tester.ensureVisible(find.text('Check your shift totals'));
       await tester.pumpAndSettle();
       expect(find.text('₦10,000.00'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -184,11 +188,11 @@ void main() {
     expect(find.text('₦10,000'), findsOneWidget);
     expect(find.text('₦0.00'), findsOneWidget);
     expect(state.submissions.first.cashDrops.length, 5);
-    await tester.ensureVisible(find.text('Shift reconciliation'));
+    await tester.ensureVisible(find.text('Check your shift totals'));
     await tester.pumpAndSettle();
     await capture('03-my-shift-balanced');
     await mount(const Size(390, 844), dark: true);
-    await tester.ensureVisible(find.text('Shift reconciliation'));
+    await tester.ensureVisible(find.text('Check your shift totals'));
     await tester.pumpAndSettle();
     await capture('04-my-shift-dark');
     expect(tester.takeException(), isNull);

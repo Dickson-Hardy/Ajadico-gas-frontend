@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import '../../models/nozzle.dart';
 import '../../state/station_app_state.dart';
 import '../network/supabase_repository.dart';
+import 'discard_changes_dialog.dart';
+import '../theme/app_spacing.dart';
 
 /// Configure actual station equipment. Never fabricates an offline saved pump.
 class PumpEditorDialog extends StatefulWidget {
@@ -17,6 +19,11 @@ class _PumpEditorDialogState extends State<PumpEditorDialog> {
   final form = GlobalKey<FormState>();
   late final TextEditingController name;
   final meter = TextEditingController();
+  final meterReason = TextEditingController();
+  bool get meterChanged =>
+      editing &&
+      double.tryParse(meter.text.trim().replaceAll(',', '')) !=
+          widget.pump!.openingReading;
   late final String requestId, stationId;
   String? product, tank, error;
   bool saving = false, dirty = false;
@@ -27,12 +34,14 @@ class _PumpEditorDialogState extends State<PumpEditorDialog> {
     requestId = SupabaseRepository.instance.generateUuid();
     stationId = state.currentStationId;
     name = TextEditingController(text: widget.pump?.label ?? '');
+    if (editing) meter.text = widget.pump!.openingReading.toString();
   }
 
   @override
   void dispose() {
     name.dispose();
     meter.dispose();
+    meterReason.dispose();
     super.dispose();
   }
 
@@ -43,19 +52,11 @@ class _PumpEditorDialogState extends State<PumpEditorDialog> {
   Future<void> close() async {
     if (saving) return;
     if (dirty) {
-      final discard = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-                  title: const Text('Discard pump changes?'),
-                  content: const Text('These changes have not been saved.'),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.pop(ctx, false),
-                        child: const Text('Keep editing')),
-                    TextButton(
-                        onPressed: () => Navigator.pop(ctx, true),
-                        child: const Text('Discard')),
-                  ]));
+      final discard = await confirmDiscardChanges(
+        context,
+        title: 'Discard pump changes?',
+        message: 'These changes have not been saved.',
+      );
       if (discard != true || !mounted) return;
     }
     if (mounted) Navigator.pop(context, false);
@@ -73,29 +74,66 @@ class _PumpEditorDialogState extends State<PumpEditorDialog> {
       error = null;
     });
     bool success;
+    bool queued = false;
     if (editing) {
-      success = await state.renamePump(widget.pump!.id, name.text);
+      success = meterChanged
+          ? await state.editStartingMeter(
+              widget.pump!.id,
+              name.text,
+              double.parse(meter.text.trim().replaceAll(',', '')),
+              meterReason.text)
+          : await state.renamePump(widget.pump!.id, name.text);
     } else {
-      success = await state.createNozzle(
-              displayName: name.text,
-              productCode: product!,
-              tankCode: tank!,
-              latestMeterReading:
-                  double.parse(meter.text.trim().replaceAll(',', '')),
-              requestId: requestId) ==
-          'created';
+      final outcome = await state.createNozzle(
+          displayName: name.text,
+          productCode: product!,
+          tankCode: tank!,
+          latestMeterReading:
+              double.parse(meter.text.trim().replaceAll(',', '')),
+          requestId: requestId);
+      // 'queued' means the pump was recorded locally and is waiting in the
+      // offline outbox; the server assigns its number on replay.
+      queued = outcome == 'queued';
+      success = outcome == 'created' || queued;
     }
     if (!mounted) return;
     if (success) {
       dirty = false;
       Navigator.pop(context, true);
+      if (queued) {
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        messenger?.showSnackBar(const SnackBar(
+          content: Text(
+              'Pump saved locally. It is created on the server once the tablet reconnects.'),
+        ));
+      }
     } else
       setState(() {
         saving = false;
         error =
-            'Save not confirmed. A verified director connection and the named-pump migration are required. Check for a duplicate name, then retry or refresh the station.';
+            'Could not save. Check your connection and pump name. Starting meters cannot change after a pump starts trading.';
       });
   }
+
+  Widget _meterField() => TextFormField(
+      controller: meter,
+      enabled:
+          !saving && (!editing || state.currentUser.role.name == 'director'),
+      onChanged: changed,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))],
+      decoration:
+          const InputDecoration(labelText: 'Actual opening meter reading (L)'),
+      validator: (value) {
+        final reading =
+            double.tryParse((value ?? '').trim().replaceAll(',', ''));
+        return reading == null ||
+                !reading.isFinite ||
+                reading < 0 ||
+                reading >= 1000000000000
+            ? 'Enter the actual non-negative opening meter reading.'
+            : null;
+      });
 
   @override
   Widget build(BuildContext context) {
@@ -107,9 +145,11 @@ class _PumpEditorDialogState extends State<PumpEditorDialog> {
           if (!didPop) close();
         },
         child: AlertDialog(
-            title: Text(editing ? 'Rename pump' : 'Add pump'),
+            title: Text(editing ? 'Edit pump and starting meter' : 'Add pump'),
             content: SizedBox(
-                width: 440,
+                width: MediaQuery.sizeOf(context).width < 520
+                    ? double.infinity
+                    : 440,
                 child: SingleChildScrollView(
                     child: Form(
                         key: form,
@@ -118,10 +158,10 @@ class _PumpEditorDialogState extends State<PumpEditorDialog> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Text('Station: ${state.currentStationName}'),
-                              const SizedBox(height: 12),
+                              const SizedBox(height: AppSpacing.sm),
                               const Text(
                                   'Use your station’s equipment name. Names are unique within this station; the permanent ID is assigned automatically and does not change when renamed.'),
-                              const SizedBox(height: 16),
+                              const SizedBox(height: AppSpacing.md),
                               TextFormField(
                                   controller: name,
                                   autocorrect: false,
@@ -150,14 +190,33 @@ class _PumpEditorDialogState extends State<PumpEditorDialog> {
                                   }),
                               if (editing) ...[
                                 Text('Equipment ID: ${widget.pump!.id}'),
-                                const SizedBox(height: 8),
+                                const SizedBox(height: AppSpacing.xs),
                                 Text(
                                     '${widget.pump!.productName} · Tank ${widget.pump!.tankCode}'),
+                                const SizedBox(height: 16),
+                                _meterField(),
+                                const SizedBox(height: 8),
+                                const Text(
+                                    'Starting readings can be corrected before the pump starts trading. Each change is logged. Readings with trading history stay locked.'),
+                                if (meterChanged)
+                                  TextFormField(
+                                      controller: meterReason,
+                                      enabled: !saving,
+                                      onChanged: changed,
+                                      decoration: const InputDecoration(
+                                          labelText:
+                                              'Reason for the starting meter change'),
+                                      validator: (value) => (value ?? '')
+                                                  .trim()
+                                                  .length <
+                                              3
+                                          ? 'Enter a short reason for this correction.'
+                                          : null),
                               ] else ...[
                                 if (products.isEmpty)
                                   const Text(
                                       'Register a storage tank before adding a pump.'),
-                                const SizedBox(height: 12),
+                                const SizedBox(height: AppSpacing.sm),
                                 DropdownButtonFormField<String>(
                                     initialValue: product,
                                     isExpanded: true,
@@ -177,7 +236,7 @@ class _PumpEditorDialogState extends State<PumpEditorDialog> {
                                     validator: (value) => value == null
                                         ? 'Select the fuel product.'
                                         : null),
-                                const SizedBox(height: 12),
+                                const SizedBox(height: AppSpacing.sm),
                                 DropdownButtonFormField<String>(
                                     key: ValueKey(product),
                                     initialValue: tank,
@@ -199,36 +258,11 @@ class _PumpEditorDialogState extends State<PumpEditorDialog> {
                                     validator: (value) => value == null
                                         ? 'Select the supplying tank.'
                                         : null),
-                                const SizedBox(height: 12),
-                                TextFormField(
-                                    controller: meter,
-                                    enabled: !saving,
-                                    onChanged: changed,
-                                    keyboardType:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true),
-                                    inputFormatters: [
-                                      FilteringTextInputFormatter.allow(
-                                          RegExp(r'[0-9.,]'))
-                                    ],
-                                    decoration: const InputDecoration(
-                                        labelText:
-                                            'Actual opening meter reading (L)'),
-                                    validator: (value) {
-                                      final reading = double.tryParse(
-                                          (value ?? '')
-                                              .trim()
-                                              .replaceAll(',', ''));
-                                      return reading == null ||
-                                              !reading.isFinite ||
-                                              reading < 0 ||
-                                              reading >= 1000000000000
-                                          ? 'Enter the actual non-negative opening meter reading.'
-                                          : null;
-                                    }),
+                                const SizedBox(height: AppSpacing.sm),
+                                _meterField(),
                               ],
                               if (error != null) ...[
-                                const SizedBox(height: 12),
+                                const SizedBox(height: AppSpacing.sm),
                                 Text(error!,
                                     style: TextStyle(
                                         color: Theme.of(context)
@@ -245,7 +279,7 @@ class _PumpEditorDialogState extends State<PumpEditorDialog> {
                   child: Text(saving
                       ? 'Saving…'
                       : editing
-                          ? 'Save name'
+                          ? 'Save pump'
                           : 'Save pump')),
             ]));
   }

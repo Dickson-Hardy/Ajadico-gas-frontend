@@ -1,3 +1,6 @@
+import '../../core/widgets/workspace_app_bar.dart';
+import '../../core/widgets/operations_workspace.dart';
+import 'tank_connections_dialog.dart';
 import 'package:flutter/material.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/theme/app_typography.dart';
@@ -12,6 +15,10 @@ import '../../core/widgets/shift_adjustment_ledger.dart';
 import '../cashier/bank_deposit_dialog.dart';
 import '../reports/shift_summary_export_dialog.dart';
 import 'tank_changeover_dialog.dart';
+import '../../core/utils/date_time_formatter.dart';
+import '../../core/widgets/kpi_card.dart';
+import '../../core/theme/app_spacing.dart';
+import '../../core/widgets/operational_layout.dart';
 
 class ManagerDashboardScreen extends StatefulWidget {
   final VoidCallback onOpenVerificationQueue;
@@ -90,6 +97,12 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
   }
 
   void _openBankDepositDialog(double availableCash) {
+    if (!state.currentUser.canActAsCashier) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(
+              'Ask the director to enable cashier access for your manager account.')));
+      return;
+    }
     showDialog(
       context: context,
       builder: (context) => BankDepositDialog(
@@ -97,13 +110,6 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
         onDepositRecorded: () => setState(() {}),
       ),
     );
-  }
-
-  String _formatTime(DateTime dt) {
-    final hour = dt.hour == 0 ? 12 : (dt.hour > 12 ? dt.hour - 12 : dt.hour);
-    final minute = dt.minute.toString().padLeft(2, '0');
-    final period = dt.hour >= 12 ? 'PM' : 'AM';
-    return '$hour:$minute $period';
   }
 
   void _showReceiptPreview(BranchExpense expense) {
@@ -153,7 +159,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
   void _confirmRejectExpense(BranchExpense expense) {
     final reasonController = TextEditingController();
     final formKey = GlobalKey<FormState>();
-    showDialog(
+    final dialog = showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Reject Expense Disbursal?'),
@@ -166,7 +172,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
               Text(
                 'Rejecting ${CurrencyFormatter.formatNaira(expense.amount)} for "${expense.description}". The physical safe balance will not deduct this amount and the disbursing cashier must reconcile the difference.',
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.sm),
               TextFormField(
                 controller: reasonController,
                 autovalidateMode: AutovalidateMode.onUserInteraction,
@@ -211,7 +217,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.bad,
                   foregroundColor: Colors.white,
-                  disabledBackgroundColor: AppColors.line,
+                  disabledForegroundColor: Colors.white.withValues(alpha: 0.7),
                   minimumSize: const Size(0, 48),
                 ),
                 child: const Text('Reject Expense'),
@@ -221,6 +227,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
         ],
       ),
     );
+    dialog.whenComplete(reasonController.dispose);
   }
 
   @override
@@ -255,71 +262,232 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
             .where((a) => a.status == 'Pending Review')
             .length;
 
+    final darkMode = Theme.of(context).brightness == Brightness.dark;
+    final compactHeader = MediaQuery.sizeOf(context).width < 600;
+    final insideShell = OperationsWorkspace.isMainPage(context);
+
     return Scaffold(
-      appBar: AppBar(
+      appBar: insideShell
+          ? null
+          : WorkspaceAppBar(
+        context: context,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Branch Manager Dashboard',
+            const Text('Station workspace',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             Text(
                 '${state.currentUser.displayName} · ${state.currentStationName}',
-                style: const TextStyle(fontSize: 13, color: AppColors.muted)),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 13,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant)),
           ],
         ),
-        actions: [
-          IconButton(
-            icon: Icon(state.isDarkMode
-                ? Icons.light_mode_outlined
-                : Icons.dark_mode_outlined),
-            tooltip: state.isDarkMode ? 'Daylight Mode' : 'Night Shift Mode',
-            onPressed: () => state.toggleTheme(),
-          ),
-          if (widget.onOpenStaffManagement != null)
-            IconButton(
-              icon: const Icon(Icons.badge_outlined),
-              tooltip: 'Staff & Attendants',
-              onPressed: widget.onOpenStaffManagement,
-            ),
-          if (widget.onOpenExpenseEntry != null)
-            IconButton(
-              icon: const Icon(Icons.receipt_long),
-              tooltip: 'Station Expenses',
-              onPressed: widget.onOpenExpenseEntry,
-            ),
-          IconButton(
-            icon: const Icon(Icons.print_outlined),
-            tooltip: 'Copy Shift Summary',
-            onPressed: () => ShiftSummaryExportDialog.show(context),
-          ),
-          IconButton(
-            icon: const Icon(Icons.people_outline),
-            tooltip: 'Credit Customers',
-            onPressed: widget.onOpenCreditCustomers,
-          ),
-          IconButton(
-            icon: const Icon(Icons.logout),
-            tooltip: 'Log out',
-            onPressed: _confirmLogout,
-          ),
-        ],
+        actions: compactHeader
+            ? [
+                if (!insideShell)
+                  IconButton(
+                    icon: Icon(state.isDarkMode
+                        ? Icons.light_mode_outlined
+                        : Icons.dark_mode_outlined),
+                    tooltip: state.isDarkMode ? 'Light mode' : 'Dark mode',
+                    onPressed: () => state.toggleTheme(),
+                  ),
+                PopupMenuButton<String>(
+                  tooltip: 'More workspace actions',
+                  onSelected: (value) {
+                    switch (value) {
+                      case 'staff':
+                        widget.onOpenStaffManagement?.call();
+                      case 'expenses':
+                        widget.onOpenExpenseEntry?.call();
+                      case 'summary':
+                        ShiftSummaryExportDialog.show(context);
+                      case 'credit':
+                        widget.onOpenCreditCustomers();
+                      case 'logout':
+                        _confirmLogout();
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    if (widget.onOpenStaffManagement != null)
+                      const PopupMenuItem(
+                        value: 'staff',
+                        child: ListTile(
+                          leading: Icon(Icons.badge_outlined),
+                          title: Text('Staff'),
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                        ),
+                      ),
+                    if (widget.onOpenExpenseEntry != null)
+                      const PopupMenuItem(
+                        value: 'expenses',
+                        child: ListTile(
+                          leading: Icon(Icons.receipt_long),
+                          title: Text('Station expenses'),
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                        ),
+                      ),
+                    const PopupMenuItem(
+                      value: 'summary',
+                      child: ListTile(
+                        leading: Icon(Icons.print_outlined),
+                        title: Text('Copy Shift Summary'),
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                      ),
+                    ),
+                    const PopupMenuItem(
+                      value: 'credit',
+                      child: ListTile(
+                        leading: Icon(Icons.people_outline),
+                        title: Text('Credit Customers'),
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                      ),
+                    ),
+                    if (!insideShell)
+                      const PopupMenuItem(
+                        value: 'logout',
+                        child: ListTile(
+                          leading: Icon(Icons.logout),
+                          title: Text('Log out'),
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                        ),
+                      ),
+                  ],
+                ),
+              ]
+            : [
+                if (!insideShell)
+                  IconButton(
+                    icon: Icon(state.isDarkMode
+                        ? Icons.light_mode_outlined
+                        : Icons.dark_mode_outlined),
+                    tooltip: state.isDarkMode ? 'Light mode' : 'Dark mode',
+                    onPressed: () => state.toggleTheme(),
+                  ),
+                if (widget.onOpenStaffManagement != null)
+                  IconButton(
+                    icon: const Icon(Icons.badge_outlined),
+                    tooltip: 'Staff',
+                    onPressed: widget.onOpenStaffManagement,
+                  ),
+                if (widget.onOpenExpenseEntry != null)
+                  IconButton(
+                    icon: const Icon(Icons.receipt_long),
+                    tooltip: 'Station expenses',
+                    onPressed: widget.onOpenExpenseEntry,
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.print_outlined),
+                  tooltip: 'Copy Shift Summary',
+                  onPressed: () => ShiftSummaryExportDialog.show(context),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.people_outline),
+                  tooltip: 'Credit Customers',
+                  onPressed: widget.onOpenCreditCustomers,
+                ),
+                if (!insideShell)
+                  IconButton(
+                    icon: const Icon(Icons.logout),
+                    tooltip: 'Log out',
+                    onPressed: _confirmLogout,
+                  ),
+              ],
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(AppSpacing.lg),
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1000),
+            constraints: const BoxConstraints(maxWidth: 1120),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 1. Executive Duotone Hero Card: The One Number That Matters
+                OperationalPageHeader(
+                    eyebrow: state.currentStationName,
+                    title: 'Station overview',
+                    description:
+                        'Review handovers, check stock and follow up on items that need attention.'),
+                if (insideShell) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: AppSpacing.md),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (widget.onOpenStaffManagement != null)
+                          OutlinedButton.icon(
+                            onPressed: widget.onOpenStaffManagement,
+                            icon: const Icon(Icons.badge_outlined, size: 18),
+                            label: const Text('Staff'),
+                          ),
+                        if (widget.onOpenExpenseEntry != null)
+                          OutlinedButton.icon(
+                            onPressed: widget.onOpenExpenseEntry,
+                            icon: const Icon(Icons.receipt_long, size: 18),
+                            label: const Text('Station expenses'),
+                          ),
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              ShiftSummaryExportDialog.show(context),
+                          icon: const Icon(Icons.print_outlined, size: 18),
+                          label: const Text('Copy Shift Summary'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: widget.onOpenCreditCustomers,
+                          icon: const Icon(Icons.people_outline, size: 18),
+                          label: const Text('Credit Customers'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                _buildScopeAndFreshnessBar(),
+                const SizedBox(height: 20),
+                // 1. Exception-First: Needs attention Card
+                _buildNeedsAttentionSection(
+                  pendingVerifications: pendingVerifications,
+                  unresolvedDifferences: unresolvedDifferences,
+                  totalDepositsPending: totalDepositsPending,
+                ),
+
+                const SizedBox(height: AppSpacing.md),
+
+                _buildStockSnapshot(),
+                const SizedBox(height: 8),
+                // 2. Station tasks
+                _buildActionQueuesSection(
+                  pendingVerifications: pendingVerifications,
+                ),
+
+                const SizedBox(height: AppSpacing.md),
+
+                // 4. Pending Expense Approvals (Immediate action queue)
+                if (state.pendingExpenses.isNotEmpty) ...[
+                  _buildPendingExpensesCard(),
+                  const SizedBox(height: AppSpacing.md),
+                ],
+
+                // 5. Shift Adjustments Ledger (if any)
                 if (state.shiftAdjustments.isNotEmpty) ...[
                   Text('Pump expenses & non-sale fuel',
                       style: Theme.of(context).textTheme.titleLarge),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: AppSpacing.sm),
                   ShiftAdjustmentLedger(
                       entries: state.shiftAdjustments, review: true),
+                  const SizedBox(height: AppSpacing.md),
                 ],
+
+                // 6. Executive Hero Card: Key Metrics Overview
                 ExecutiveHeroCard(
                   totalRevenue: totalSalesValue,
                   pmsLitres: pmsSold,
@@ -336,16 +504,18 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                         ? state.totalCountedCash
                         : state.expectedClosingCash,
                   ),
-                  onAuditPressed: widget.onOpenVerificationQueue,
+                  onAuditPressed: state.currentUser.canActAsCashier
+                      ? widget.onOpenVerificationQueue
+                      : null,
                   onExportPressed: () => ShiftSummaryExportDialog.show(context),
                 ),
 
-                const SizedBox(height: 20),
+                const SizedBox(height: AppSpacing.lg),
 
-                // 2. 7-Day Forecourt Throughput & Sales Trend Sparkline Chart
+                // 7. 7-Day Forecourt Throughput & Sales Trend Sparkline Chart
                 const Forecourt7DaySalesChart(),
 
-                const SizedBox(height: 20),
+                const SizedBox(height: AppSpacing.lg),
 
                 // 3. Operational Dials Title & Submissions Status
                 Wrap(
@@ -354,7 +524,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                   alignment: WrapAlignment.spaceBetween,
                   children: [
                     Text(
-                      'Operational Dials & Safe Balances',
+                      'Sales, cash & balances',
                       style: AppTypography.title(
                         fontSize: 18,
                         color: Theme.of(context).brightness == Brightness.dark
@@ -365,14 +535,14 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                     StatusChip(
                       label: pendingVerifications > 0
                           ? '$pendingVerifications Submissions Need Audit'
-                          : 'All Clear',
+                          : 'Up to date',
                       type: pendingVerifications > 0
                           ? ChipType.warn
                           : ChipType.ok,
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: AppSpacing.sm),
 
                 // KPI Metric Tiles
                 LayoutBuilder(
@@ -384,54 +554,66 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                       spacing: 12,
                       runSpacing: 12,
                       children: [
-                        _buildKpiCard('PMS Sold',
-                            CurrencyFormatter.formatLitres(pmsSold), itemWidth),
-                        _buildKpiCard('AGO Sold',
-                            CurrencyFormatter.formatLitres(agoSold), itemWidth),
-                        _buildKpiCard(
-                            'Sales Value',
-                            CurrencyFormatter.formatNaira(totalSalesValue),
-                            itemWidth,
-                            isGreen: true),
-                        _buildKpiCard(
-                            'Credit Given',
-                            CurrencyFormatter.formatNaira(totalCreditGiven),
-                            itemWidth),
-                        _buildKpiCard(
-                            'Expenses',
-                            CurrencyFormatter.formatNaira(totalExpenses),
-                            itemWidth),
-                        _buildKpiCard(
-                            'Deposits Pending',
-                            CurrencyFormatter.formatNaira(totalDepositsPending),
-                            itemWidth,
-                            isBlue: true),
+                        KpiCard(
+                            label: 'PMS Sold',
+                            value: CurrencyFormatter.formatLitres(pmsSold),
+                            width: itemWidth),
+                        KpiCard(
+                            label: 'AGO Sold',
+                            value: CurrencyFormatter.formatLitres(agoSold),
+                            width: itemWidth),
+                        KpiCard(
+                            label: 'Sales Value',
+                            value:
+                                CurrencyFormatter.formatNaira(totalSalesValue),
+                            width: itemWidth,
+                            tone: KpiTone.ok),
+                        KpiCard(
+                            label: 'Customer debt',
+                            value:
+                                CurrencyFormatter.formatNaira(totalCreditGiven),
+                            width: itemWidth),
+                        KpiCard(
+                            label: 'Expenses',
+                            value: CurrencyFormatter.formatNaira(totalExpenses),
+                            width: itemWidth),
+                        KpiCard(
+                            label: 'Deposits to confirm',
+                            value: CurrencyFormatter.formatNaira(
+                                totalDepositsPending),
+                            width: itemWidth,
+                            tone: KpiTone.bank),
                       ],
                     );
                   },
                 ),
 
-                const SizedBox(height: 20),
+                const SizedBox(height: AppSpacing.lg),
 
-                // Graphical Underground Storage Tanks (UST) Real-Time Levels
+                // Graphical Tanks and fuel Real-Time Levels
                 LayoutBuilder(
                   builder: (context, constraints) {
-                    final title = const Column(
+                    final darkUst =
+                        Theme.of(context).brightness == Brightness.dark;
+                    final title = Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Underground Fuel Tanks (UST)',
+                          'Tank details',
                           style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
-                            color: AppColors.ink,
+                            color: darkUst ? AppColors.darkInk : AppColors.ink,
                           ),
                         ),
-                        SizedBox(height: 2),
+                        const SizedBox(height: 2),
                         Text(
-                          'Last recorded tank measurements, calculated stock and available capacity.',
-                          style:
-                              TextStyle(fontSize: 13, color: AppColors.muted),
+                          'View each tank’s last measurement, calculated stock and remaining space.',
+                          style: TextStyle(
+                              fontSize: 13,
+                              color: darkUst
+                                  ? AppColors.darkMuted
+                                  : AppColors.muted),
                         ),
                       ],
                     );
@@ -441,28 +623,32 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                           onPressed: () =>
                               TankChangeoverDialog.show(context, state),
                           icon: const Icon(Icons.alt_route, size: 16),
-                          label: const Text('Manifold Changeover'),
+                          label: const Text('Switch supplying tank'),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppColors.warn,
                             foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             minimumSize: const Size(0, 48),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8)),
+                                borderRadius: AppRadii.cardRadius),
                           ),
                         ),
                       if (widget.onOpenTankDip != null)
                         OutlinedButton.icon(
                           onPressed: widget.onOpenTankDip,
                           icon: const Icon(Icons.straighten, size: 16),
-                          label: const Text('Record Daily Dip'),
+                          label: const Text('Record tank dip'),
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.ink,
-                            side: const BorderSide(color: AppColors.line),
+                            foregroundColor:
+                                darkUst ? AppColors.darkInk : AppColors.ink,
+                            side: BorderSide(
+                                color: darkUst
+                                    ? AppColors.darkLine
+                                    : AppColors.line),
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             minimumSize: const Size(0, 48),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8)),
+                                borderRadius: AppRadii.cardRadius),
                           ),
                         ),
                       if (widget.onOpenFuelDelivery != null)
@@ -470,14 +656,18 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                           onPressed: widget.onOpenFuelDelivery,
                           icon: const Icon(Icons.local_shipping_outlined,
                               size: 16),
-                          label: const Text('Record Fuel Delivery'),
+                          label: const Text('Record a delivery'),
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.ink,
-                            side: const BorderSide(color: AppColors.line),
+                            foregroundColor:
+                                darkUst ? AppColors.darkInk : AppColors.ink,
+                            side: BorderSide(
+                                color: darkUst
+                                    ? AppColors.darkLine
+                                    : AppColors.line),
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             minimumSize: const Size(0, 48),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8)),
+                                borderRadius: AppRadii.cardRadius),
                           ),
                         ),
                     ];
@@ -486,7 +676,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           title,
-                          const SizedBox(height: 12),
+                          const SizedBox(height: AppSpacing.sm),
                           Wrap(spacing: 8, runSpacing: 8, children: actions),
                         ],
                       );
@@ -495,13 +685,13 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(child: title),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: AppSpacing.sm),
                         Wrap(spacing: 8, runSpacing: 8, children: actions),
                       ],
                     );
                   },
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: AppSpacing.sm),
 
                 // Visual Tank Gauge Grid
                 LayoutBuilder(
@@ -546,237 +736,66 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                           );
                   },
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: AppSpacing.lg),
 
-                // Pending Safe & Station Expense Approvals Card
-                if (state.pendingExpenses.isNotEmpty) ...[
-                  Card(
-                    color: AppColors.warnSurface,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      side: const BorderSide(color: AppColors.warn),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          LayoutBuilder(
-                            builder: (context, constraints) {
-                              final heading = Row(
-                                children: [
-                                  const Icon(Icons.pending_actions,
-                                      color: AppColors.amber, size: 22),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      'Pending Expense Approvals (${state.pendingExpenses.length})',
-                                      style: const TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                          color: AppColors.warnInk),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                ],
-                              );
-                              final recordButton = widget.onOpenExpenseEntry ==
-                                      null
-                                  ? null
-                                  : TextButton.icon(
-                                      onPressed: widget.onOpenExpenseEntry,
-                                      icon: const Icon(Icons.add, size: 16),
-                                      label: const Text('Record Safe Expense'),
-                                      style: TextButton.styleFrom(
-                                        foregroundColor: AppColors.warnInk,
-                                        minimumSize: const Size(0, 48),
-                                      ),
-                                    );
-                              if (constraints.maxWidth < 700 ||
-                                  recordButton == null) {
-                                return Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    heading,
-                                    if (recordButton != null) ...[
-                                      const SizedBox(height: 4),
-                                      Align(
-                                          alignment: Alignment.centerLeft,
-                                          child: recordButton),
-                                    ],
-                                  ],
-                                );
-                              }
-                              return Row(
-                                children: [
-                                  Expanded(child: heading),
-                                  recordButton,
-                                ],
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 12),
-                          ...state.pendingExpenses.map(
-                              (expense) => _buildPendingExpenseTile(expense)),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                ],
-
-                // Operational Summary Cards
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final isNarrow = constraints.maxWidth < 650;
-                    return Flex(
-                      direction: isNarrow ? Axis.vertical : Axis.horizontal,
+                // Shift Operations Card
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppSpacing.md),
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Left: Needs attention
-                        Expanded(
-                          flex: isNarrow ? 0 : 1,
-                          child: Card(
-                            child: Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'Needs attention',
-                                    style: TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.bold,
-                                        color: AppColors.ink),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  if (state.pendingExpenses.isNotEmpty)
-                                    _buildActionRow(
-                                      'Pending expense approvals',
-                                      StatusChip(
-                                        label:
-                                            '${state.pendingExpenses.length}',
-                                        type: ChipType.warn,
-                                      ),
-                                    ),
-                                  _buildActionRow(
-                                    'Submissions to verify',
-                                    StatusChip(
-                                        label: '$pendingVerifications',
-                                        type: pendingVerifications > 0
-                                            ? ChipType.warn
-                                            : ChipType.ok),
-                                  ),
-                                  _buildActionRow(
-                                    'Unresolved differences',
-                                    StatusChip(
-                                        label: '$unresolvedDifferences',
-                                        type: unresolvedDifferences > 0
-                                            ? ChipType.bad
-                                            : ChipType.ok),
-                                  ),
-                                  _buildActionRow(
-                                    'Bank deposits in transit',
-                                    StatusChip(
-                                      label: totalDepositsPending > 0
-                                          ? CurrencyFormatter.formatNaira(
-                                              totalDepositsPending)
-                                          : 'None',
-                                      type: totalDepositsPending > 0
-                                          ? ChipType.bank
-                                          : ChipType.ok,
-                                    ),
-                                  ),
-                                  ...state.tanks
-                                      .where((t) => t.hasDeficit)
-                                      .map((t) {
-                                    return _buildActionRow(
-                                      'Tank ${t.code} dip vs calculated',
-                                      StatusChip(
-                                        label:
-                                            '${t.variance >= 0 ? '+' : '−'}${CurrencyFormatter.formatLitres(t.variance.abs())}',
-                                        type: ChipType.bad,
-                                      ),
-                                    );
-                                  }),
-                                  ...state.tanks
-                                      .where((t) => t.isLowStock)
-                                      .map((t) {
-                                    return _buildActionRow(
-                                      'Low stock: ${t.product} ${t.code}',
-                                      const StatusChip(
-                                          label: 'Low', type: ChipType.warn),
-                                    );
-                                  }),
-                                ],
-                              ),
-                            ),
+                        Text(
+                          'Shift operations',
+                          style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: Theme.of(context).colorScheme.onSurface),
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        _buildActionRow(
+                          'Morning Shift',
+                          StatusChip(
+                            label: pendingVerifications > 0
+                                ? 'Pending verification (queue)'
+                                : 'No items pending verification',
+                            type: pendingVerifications > 0
+                                ? ChipType.warn
+                                : ChipType.ok,
                           ),
                         ),
-
-                        if (!isNarrow) const SizedBox(width: 16),
-
-                        // Right: Shifts Status
-                        Expanded(
-                          flex: isNarrow ? 0 : 1,
-                          child: Card(
-                            child: Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'Shift operations',
-                                    style: TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.bold,
-                                        color: AppColors.ink),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  _buildActionRow(
-                                    'Morning Shift',
-                                    StatusChip(
-                                      label: pendingVerifications > 0
-                                          ? 'Verification Pending'
-                                          : 'Verified & Locked',
-                                      type: pendingVerifications > 0
-                                          ? ChipType.warn
-                                          : ChipType.ok,
-                                    ),
-                                  ),
-                                  _buildActionRow(
-                                    'Afternoon / Evening Shift',
-                                    StatusChip(
-                                      label: DateTime.now().hour >= 14
-                                          ? 'Active / In progress'
-                                          : 'Scheduled (Starts 2:00 PM)',
-                                      type: DateTime.now().hour >= 14
-                                          ? ChipType.warn
-                                          : ChipType.draft,
-                                    ),
-                                  ),
-                                  const Divider(color: AppColors.line),
-                                  const Text(
-                                    'Active Prices (Authorized by Director):',
-                                    style: TextStyle(
-                                        fontSize: 13, color: AppColors.muted),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    'PMS: ${CurrencyFormatter.formatNaira(state.pmsPrice)}/L | AGO: ${CurrencyFormatter.formatNaira(state.agoPrice)}/L',
-                                    style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 14),
-                                  ),
-                                ],
-                              ),
-                            ),
+                        _buildActionRow(
+                          'Afternoon / Evening Shift',
+                          StatusChip(
+                            label: DateTime.now().hour >= 14
+                                ? 'Shift window open (from 2:00 PM)'
+                                : 'Scheduled (Starts 2:00 PM)',
+                            type: DateTime.now().hour >= 14
+                                ? ChipType.warn
+                                : ChipType.draft,
                           ),
+                        ),
+                        const SizedBox(height: 2),
+                        Divider(
+                            color:
+                                Theme.of(context).colorScheme.outlineVariant),
+                        Text(
+                          'Active Prices (Authorized by Director):',
+                          style: TextStyle(
+                              fontSize: 13,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'PMS: ${CurrencyFormatter.formatNaira(state.pmsPrice)}/L | AGO: ${CurrencyFormatter.formatNaira(state.agoPrice)}/L',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 14),
                         ),
                       ],
-                    );
-                  },
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -785,9 +804,11 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
       ),
       bottomNavigationBar: Container(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        decoration: const BoxDecoration(
-          color: AppColors.background,
-          border: Border(top: BorderSide(color: AppColors.border)),
+        decoration: BoxDecoration(
+          color: darkMode ? AppColors.darkCard : AppColors.background,
+          border: Border(
+              top: BorderSide(
+                  color: darkMode ? AppColors.darkLine : AppColors.border)),
         ),
         child: SafeArea(
           top: false,
@@ -802,16 +823,20 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                     width: double.infinity,
                     child: ElevatedButton.icon(
                         icon: const Icon(Icons.playlist_add_check),
-                        onPressed: widget.onOpenVerificationQueue,
+                        onPressed: state.currentUser.canActAsCashier
+                            ? widget.onOpenVerificationQueue
+                            : null,
                         label: const Text('Verify queue'))),
-                const SizedBox(height: 8),
+                const SizedBox(height: AppSpacing.xs),
                 Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     alignment: WrapAlignment.center,
                     children: [
                       OutlinedButton(
-                          onPressed: widget.onOpenCashCount,
+                          onPressed: state.currentUser.canActAsCashier
+                              ? widget.onOpenCashCount
+                              : null,
                           child: const Text('Cash count')),
                       OutlinedButton(
                           onPressed: deposit,
@@ -827,21 +852,25 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
               Expanded(
                   child: ElevatedButton.icon(
                       icon: const Icon(Icons.playlist_add_check),
-                      onPressed: widget.onOpenVerificationQueue,
+                      onPressed: state.currentUser.canActAsCashier
+                          ? widget.onOpenVerificationQueue
+                          : null,
                       label: const Text('Verify queue'))),
-              const SizedBox(width: 8),
+              const SizedBox(width: AppSpacing.xs),
               Expanded(
                   child: OutlinedButton.icon(
                       icon: const Icon(Icons.point_of_sale),
-                      onPressed: widget.onOpenCashCount,
+                      onPressed: state.currentUser.canActAsCashier
+                          ? widget.onOpenCashCount
+                          : null,
                       label: const Text('Cash count'))),
-              const SizedBox(width: 8),
+              const SizedBox(width: AppSpacing.xs),
               Expanded(
                   child: OutlinedButton.icon(
                       icon: const Icon(Icons.account_balance),
                       onPressed: deposit,
                       label: const Text('Bank deposit'))),
-              const SizedBox(width: 8),
+              const SizedBox(width: AppSpacing.xs),
               IconButton(
                   icon: const Icon(Icons.copy_outlined),
                   tooltip: 'Copy summary',
@@ -853,74 +882,23 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
     );
   }
 
-  Widget _buildKpiCard(String label, String value, double width,
-      {bool isGreen = false, bool isBlue = false}) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final valueColor = isGreen
-        ? (isDark ? AppColors.emerald : AppColors.okInk)
-        : (isBlue
-            ? AppColors.accent
-            : (isDark ? AppColors.darkInk : AppColors.ink));
-
-    return SizedBox(
-      width: width,
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: isDark ? AppColors.darkCard : AppColors.card,
-          borderRadius: BorderRadius.circular(14),
-          border:
-              Border.all(color: isDark ? AppColors.darkLine : AppColors.line),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.03),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              label.toUpperCase(),
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
-                color: isDark ? AppColors.darkMuted : AppColors.muted,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              value,
-              style: AppTypography.monoNumeric(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                color: valueColor,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildActionRow(String label, Widget chip) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              label,
-              style: const TextStyle(fontSize: 14, color: AppColors.ink),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+            flex: 3,
+            child: Text(label,
+                style: TextStyle(
+                    fontSize: 14,
+                    color: Theme.of(context).colorScheme.onSurface)),
           ),
-          const SizedBox(width: 8),
-          chip,
+          const SizedBox(width: 12),
+          Flexible(
+            flex: 2,
+            child: Align(alignment: Alignment.centerRight, child: chip),
+          ),
         ],
       ),
     );
@@ -929,75 +907,98 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
   Widget _buildPendingExpenseTile(BranchExpense expense) {
     final requiresDirector = state.operationsPolicy == null ||
         expense.amount > state.operationsPolicy!.managerApprovalLimit;
+    final tileDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(AppSpacing.sm),
       decoration: BoxDecoration(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(8),
+        color: tileDark ? AppColors.darkCard : AppColors.card,
+        borderRadius: AppRadii.cardRadius,
         border: Border.all(color: AppColors.warn),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        Text(
-                          expense.category,
-                          style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                              color: AppColors.ink),
+          LayoutBuilder(
+            builder: (context, tileConstraints) {
+              final infoColumn = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      Text(
+                        expense.category,
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                            color:
+                                tileDark ? AppColors.darkInk : AppColors.ink),
+                      ),
+                      StatusChip(
+                        label: expense.recordedByRole.toUpperCase(),
+                        type: ChipType.draft,
+                      ),
+                      if (expense.paymentSource == 'sales_cash' ||
+                          expense.paymentSource == 'Cash Drawer') ...[
+                        const StatusChip(
+                          label: 'CASH SAFE',
+                          type: ChipType.warn,
                         ),
-                        StatusChip(
-                          label: expense.recordedByRole.toUpperCase(),
-                          type: ChipType.draft,
-                        ),
-                        if (expense.paymentSource == 'sales_cash' ||
-                            expense.paymentSource == 'Cash Drawer') ...[
-                          const StatusChip(
-                            label: 'CASH SAFE',
-                            type: ChipType.warn,
-                          ),
-                        ],
                       ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      expense.description,
-                      style:
-                          const TextStyle(fontSize: 13, color: AppColors.slate),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Recorded: ${_formatTime(expense.recordedAt)} · Source: ${expense.paymentSource}',
-                      style:
-                          const TextStyle(fontSize: 12, color: AppColors.muted),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              Text(
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    expense.description,
+                    style: TextStyle(
+                        fontSize: 13,
+                        color:
+                            tileDark ? AppColors.darkMuted : AppColors.slate),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Recorded: ${formatClockTime(expense.recordedAt)} · Source: ${expense.paymentSource}',
+                    style: TextStyle(
+                        fontSize: 12,
+                        color:
+                            tileDark ? AppColors.darkMuted : AppColors.muted),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              );
+              final amountText = Text(
                 CurrencyFormatter.formatNaira(expense.amount),
-                style: const TextStyle(
+                style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 16,
-                    color: AppColors.ink),
-              ),
-            ],
+                    color: tileDark ? AppColors.darkInk : AppColors.ink),
+              );
+              if (tileConstraints.maxWidth < 300) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    infoColumn,
+                    const SizedBox(height: AppSpacing.xs),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: amountText,
+                    ),
+                  ],
+                );
+              }
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: infoColumn),
+                  const SizedBox(width: AppSpacing.sm),
+                  amountText,
+                ],
+              );
+            },
           ),
           const SizedBox(height: 10),
           LayoutBuilder(
@@ -1013,13 +1014,15 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                       style:
                           TextButton.styleFrom(minimumSize: const Size(0, 48)),
                     )
-                  : const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 12),
+                  : Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
                       child: Text(
                         'No receipt attached',
                         style: TextStyle(
                             fontSize: 12,
-                            color: AppColors.muted,
+                            color: tileDark
+                                ? AppColors.darkMuted
+                                : AppColors.muted,
                             fontStyle: FontStyle.italic),
                       ),
                     );
@@ -1028,28 +1031,39 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 8),
                       decoration: BoxDecoration(
-                        color: AppColors.badSurface,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: AppColors.bad),
+                        color: tileDark
+                            ? AppColors.darkBadSurface
+                            : AppColors.badSurface,
+                        borderRadius: AppRadii.controlRadius,
+                        border: Border.all(
+                            color: tileDark
+                                ? AppColors.darkBadInk
+                                : AppColors.bad),
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(Icons.shield_outlined,
-                              size: 16, color: AppColors.bad),
-                          SizedBox(width: 4),
+                              size: 16,
+                              color: tileDark
+                                  ? AppColors.darkBadInk
+                                  : AppColors.bad),
+                          const SizedBox(width: 4),
                           Text(
                             'Requires director approval',
                             style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.bold,
-                                color: AppColors.bad),
+                                color: tileDark
+                                    ? AppColors.darkBadInk
+                                    : AppColors.bad),
                           ),
                         ],
                       ),
                     )
-                  : Row(
-                      mainAxisSize: MainAxisSize.min,
+                  : Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
                         OutlinedButton.icon(
                           onPressed: () => _confirmRejectExpense(expense),
@@ -1063,10 +1077,9 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             minimumSize: const Size(0, 48),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(6)),
+                                borderRadius: AppRadii.controlRadius),
                           ),
                         ),
-                        const SizedBox(width: 8),
                         ElevatedButton.icon(
                           onPressed: () => _confirmApproveExpense(expense),
                           icon: const Icon(Icons.check, size: 16),
@@ -1078,7 +1091,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                             padding: const EdgeInsets.symmetric(horizontal: 16),
                             minimumSize: const Size(0, 48),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(6)),
+                                borderRadius: AppRadii.controlRadius),
                           ),
                         ),
                       ],
@@ -1086,19 +1099,490 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
               if (constraints.maxWidth < 520) {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [left, const SizedBox(height: 8), right],
+                  children: [
+                    left,
+                    const SizedBox(height: AppSpacing.xs),
+                    right
+                  ],
                 );
               }
               return Row(
                 children: [
                   Expanded(child: left),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: AppSpacing.xs),
                   right,
                 ],
               );
             },
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildStockSnapshot() {
+    final colors = Theme.of(context).colorScheme;
+    return OperationalSection(
+        title: 'Stock snapshot',
+        description:
+            'Calculated stock comes from recorded entries. Measured stock is the last saved tank dip.',
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (state.tanks.isEmpty)
+            const Text('No tank figures have been loaded yet.'),
+          if (state.tanks.isNotEmpty) ...[
+            Row(children: [
+              Expanded(
+                  child: Text('TANK',
+                      style: TextStyle(
+                          fontSize: 11, color: colors.onSurfaceVariant))),
+              Expanded(
+                  child: Text('CALCULATED',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                          fontSize: 11, color: colors.onSurfaceVariant))),
+              Expanded(
+                  child: Text('MEASURED',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                          fontSize: 11, color: colors.onSurfaceVariant))),
+            ]),
+            const SizedBox(height: 8),
+            for (final tank in state.tanks)
+              Container(
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 16, horizontal: 4),
+                  decoration: BoxDecoration(
+                      border: Border(
+                          bottom: BorderSide(color: colors.outlineVariant))),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                  child: Text('${tank.product} · ${tank.code}',
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w600))),
+                              Expanded(
+                                  child: Text(
+                                      CurrencyFormatter.formatLitres(
+                                          tank.bookStock),
+                                      textAlign: TextAlign.right,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w600))),
+                              Expanded(
+                                  child: Text(
+                                      CurrencyFormatter.formatLitres(
+                                          tank.physicalDip),
+                                      textAlign: TextAlign.right,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w600))),
+                            ]),
+                        if (tank.variance.abs() >= 1) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                              'Difference: ${tank.variance < 0 ? '−' : '+'}${CurrencyFormatter.formatLitres(tank.variance.abs())}',
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  color: Theme.of(context).brightness ==
+                                          Brightness.dark
+                                      ? AppColors.darkWarnInk
+                                      : AppColors.warn))
+                        ],
+                      ])),
+          ],
+          const SizedBox(height: 16),
+          Text('Bank deposits are confirmed separately by Senior.',
+              style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13)),
+        ]));
+  }
+
+  Widget _buildNeedsAttentionSection({
+    required int pendingVerifications,
+    required int unresolvedDifferences,
+    required double totalDepositsPending,
+  }) {
+    final hasExceptions = state.pendingExpenses.isNotEmpty ||
+        pendingVerifications > 0 ||
+        unresolvedDifferences > 0 ||
+        totalDepositsPending > 0 ||
+        state.tanks.any((t) => t.hasDeficit || t.isLowStock);
+
+    final attentionDark = Theme.of(context).brightness == Brightness.dark;
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 0,
+      color: scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: scheme.outlineVariant,
+          width: 1,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  hasExceptions
+                      ? Icons.warning_amber_rounded
+                      : Icons.check_circle_outline,
+                  color: hasExceptions
+                      ? (attentionDark ? AppColors.darkWarnInk : AppColors.warn)
+                      : (attentionDark ? AppColors.darkOkInk : AppColors.ok),
+                  size: 22,
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                Expanded(
+                  child: Text(
+                    'Needs attention',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                ),
+                Flexible(
+                  child: StatusChip(
+                    label: hasExceptions ? 'To review' : 'Up to date',
+                    type: hasExceptions ? ChipType.warn : ChipType.ok,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            if (!hasExceptions) ...[
+              Text(
+                'No handovers, expenses or stock differences are waiting for review in the loaded records.',
+                style: TextStyle(
+                    fontSize: 13,
+                    color:
+                        attentionDark ? AppColors.darkMuted : AppColors.slate),
+              ),
+            ] else ...[
+              if (state.pendingExpenses.isNotEmpty)
+                _buildActionRow(
+                  'Expenses awaiting approval',
+                  StatusChip(
+                    label: '${state.pendingExpenses.length}',
+                    type: ChipType.warn,
+                  ),
+                ),
+              _buildActionRow(
+                'Handovers to review',
+                StatusChip(
+                  label: '$pendingVerifications',
+                  type: pendingVerifications > 0 ? ChipType.warn : ChipType.ok,
+                ),
+              ),
+              _buildActionRow(
+                'Unresolved differences',
+                StatusChip(
+                  label: '$unresolvedDifferences',
+                  type: unresolvedDifferences > 0 ? ChipType.bad : ChipType.ok,
+                ),
+              ),
+              _buildActionRow(
+                'Deposits awaiting bank confirmation',
+                StatusChip(
+                  label: totalDepositsPending > 0
+                      ? CurrencyFormatter.formatNaira(totalDepositsPending)
+                      : 'None',
+                  type: totalDepositsPending > 0 ? ChipType.bank : ChipType.ok,
+                ),
+              ),
+              ...state.tanks.where((t) => t.hasDeficit).map((t) {
+                return _buildActionRow(
+                  '${t.product} · ${t.code} stock difference',
+                  StatusChip(
+                    label:
+                        '${t.variance >= 0 ? '+' : '−'}${CurrencyFormatter.formatLitres(t.variance.abs())}',
+                    type: ChipType.bad,
+                  ),
+                );
+              }),
+              ...state.tanks.where((t) => t.isLowStock).map((t) {
+                return _buildActionRow(
+                  'Low stock: ${t.product} ${t.code}',
+                  const StatusChip(label: 'Low', type: ChipType.warn),
+                );
+              }),
+            ],
+            const SizedBox(height: 20),
+            SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                    onPressed: state.currentUser.canActAsCashier
+                        ? widget.onOpenVerificationQueue
+                        : null,
+                    icon: const Icon(Icons.arrow_forward, size: 18),
+                    label: Text(pendingVerifications > 0
+                        ? 'Review handovers'
+                        : 'Open shift accounts'))),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActionQueuesSection({required int pendingVerifications}) {
+    final queueDark = Theme.of(context).brightness == Brightness.dark;
+    final chipNeutralBg =
+        queueDark ? AppColors.darkInput : AppColors.background;
+    final chipNeutralBorder = queueDark ? AppColors.darkLine : AppColors.line;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Station tasks',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+            color: Theme.of(context).colorScheme.onSurface,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            ActionChip(
+                avatar: const Icon(Icons.account_tree_outlined, size: 18),
+                label: const Text('Tank connections'),
+                onPressed: () => TankConnectionsDialog.show(context, state)),
+            ActionChip(
+              avatar: const Icon(Icons.playlist_add_check, size: 18),
+              label: Text('Shift accounts ($pendingVerifications)'),
+              backgroundColor: pendingVerifications > 0
+                  ? (queueDark
+                      ? AppColors.darkWarnSurface
+                      : AppColors.warnSurface)
+                  : chipNeutralBg,
+              side: BorderSide(
+                color: pendingVerifications > 0
+                    ? AppColors.warn
+                    : chipNeutralBorder,
+              ),
+              onPressed: state.currentUser.canActAsCashier
+                  ? widget.onOpenVerificationQueue
+                  : null,
+            ),
+            ActionChip(
+              avatar: const Icon(Icons.point_of_sale, size: 18),
+              label: const Text('Count cash'),
+              backgroundColor: chipNeutralBg,
+              side: BorderSide(color: chipNeutralBorder),
+              onPressed: state.currentUser.canActAsCashier
+                  ? widget.onOpenCashCount
+                  : null,
+            ),
+            if (widget.onOpenTankDip != null)
+              ActionChip(
+                avatar: const Icon(Icons.straighten, size: 18),
+                label: const Text('Record a tank dip'),
+                backgroundColor: chipNeutralBg,
+                side: BorderSide(color: chipNeutralBorder),
+                onPressed: widget.onOpenTankDip,
+              ),
+            if (widget.onOpenFuelDelivery != null)
+              ActionChip(
+                avatar: const Icon(Icons.local_shipping_outlined, size: 18),
+                label: const Text('Record a delivery'),
+                backgroundColor: chipNeutralBg,
+                side: BorderSide(color: chipNeutralBorder),
+                onPressed: widget.onOpenFuelDelivery,
+              ),
+            if (state.hasInterlockedTanks)
+              ActionChip(
+                avatar: const Icon(Icons.alt_route, size: 18),
+                label: const Text('Switch supplying tank'),
+                backgroundColor: queueDark
+                    ? AppColors.darkWarnSurface
+                    : AppColors.warnSurface,
+                side: const BorderSide(color: AppColors.warn),
+                onPressed: () => TankChangeoverDialog.show(context, state),
+              ),
+            ActionChip(
+              avatar: const Icon(Icons.account_balance, size: 18),
+              label: const Text('Record a bank deposit'),
+              backgroundColor: AppColors.bank.withValues(alpha: 0.12),
+              side: const BorderSide(color: AppColors.bank),
+              onPressed: () => _openBankDepositDialog(
+                state.totalCountedCash > 0
+                    ? state.totalCountedCash
+                    : state.expectedClosingCash,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildScopeAndFreshnessBar() {
+    final scopeDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: scopeDark ? AppColors.darkInput : AppColors.lightBackground,
+        borderRadius: AppRadii.cardRadius,
+        border:
+            Border.all(color: scopeDark ? AppColors.darkLine : AppColors.line),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isNarrow = constraints.maxWidth < 600;
+          final scopeText = Row(
+            children: [
+              Icon(Icons.storefront,
+                  size: 16,
+                  color: scopeDark ? AppColors.darkInk : AppColors.ink),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${state.currentStationName} · Active Station Scope',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: scopeDark ? AppColors.darkInk : AppColors.ink,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          );
+          final freshnessText = Row(
+            children: [
+              Icon(
+                Icons.circle,
+                size: 8,
+                color: state.isSyncingWithRemote
+                    ? AppColors.warn
+                    : (scopeDark ? AppColors.darkOkInk : AppColors.ok),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  state.isSyncingWithRemote
+                      ? 'Syncing offline records...'
+                      : 'Live Feed · Operational State Current',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: scopeDark ? AppColors.darkMuted : AppColors.muted,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          );
+          if (isNarrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                scopeText,
+                const SizedBox(height: 6),
+                freshnessText,
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: scopeText),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(child: freshnessText),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildPendingExpensesCard() {
+    final cardDark = Theme.of(context).brightness == Brightness.dark;
+    return Card(
+      color: cardDark ? AppColors.darkWarnSurface : AppColors.warnSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: AppColors.warn),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final heading = Row(
+                  children: [
+                    Icon(Icons.pending_actions,
+                        color:
+                            cardDark ? AppColors.darkWarnInk : AppColors.amber,
+                        size: 22),
+                    const SizedBox(width: AppSpacing.xs),
+                    Expanded(
+                      child: Text(
+                        'Pending Expense Approvals (${state.pendingExpenses.length})',
+                        style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: cardDark
+                                ? AppColors.darkWarnInk
+                                : AppColors.warnInk),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                );
+                final recordButton = widget.onOpenExpenseEntry == null
+                    ? null
+                    : TextButton.icon(
+                        onPressed: widget.onOpenExpenseEntry,
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('Record Safe Expense'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: cardDark
+                              ? AppColors.darkWarnInk
+                              : AppColors.warnInk,
+                          minimumSize: const Size(0, 48),
+                        ),
+                      );
+                if (constraints.maxWidth < 700 || recordButton == null) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      heading,
+                      if (recordButton != null) ...[
+                        const SizedBox(height: 4),
+                        Align(
+                            alignment: Alignment.centerLeft,
+                            child: recordButton),
+                      ],
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: heading),
+                    recordButton,
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            ...state.pendingExpenses
+                .map((expense) => _buildPendingExpenseTile(expense)),
+          ],
+        ),
       ),
     );
   }

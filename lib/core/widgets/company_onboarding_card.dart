@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../network/supabase_repository.dart';
 import '../../models/company_onboarding.dart';
+import 'discard_changes_dialog.dart';
+import '../theme/app_spacing.dart';
 
 Future<void> showCompanyDetailsEditor(BuildContext context, {Map? workspace}) =>
     showDialog<void>(
@@ -60,7 +62,7 @@ class _CompanyOnboardingCardState extends State<CompanyOnboardingCard> {
                 children: [
                   Text('Company onboarding',
                       style: Theme.of(context).textTheme.titleMedium),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppSpacing.xs),
                   if (loading)
                     const LinearProgressIndicator()
                   else if (error != null)
@@ -72,16 +74,16 @@ class _CompanyOnboardingCardState extends State<CompanyOnboardingCard> {
                         'Company details not configured'),
                     if (workspace?['web_url'] is String)
                       Text(workspace!['web_url'] as String),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: AppSpacing.sm),
                     Text(
                         'Approval policy: ${status?['policy_configured'] == true ? 'configured' : 'setup required'}'),
                     Text('Active stations: ${status?['active_stations']}'),
                     Text(
                         'Management accounts awaiting linking: ${status?['unlinked_management']}'),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: AppSpacing.sm),
                     const Text(
                         'Before launch: invite and verify management accounts, enroll station tablets, and validate opening balances and access permissions. Configuration alone does not confirm launch readiness.'),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: AppSpacing.sm),
                     OutlinedButton(
                         onPressed: () async {
                           await showCompanyDetailsEditor(context,
@@ -132,20 +134,11 @@ class _CompanyEditorState extends State<_CompanyEditor> {
   Future<void> close() async {
     if (saving) return;
     if (dirty) {
-      final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-                title: const Text('Discard company changes?'),
-                content: const Text('These settings have not been saved.'),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: const Text('Keep editing')),
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: const Text('Discard')),
-                ],
-              ));
+      final confirmed = await confirmDiscardChanges(
+        context,
+        title: 'Discard company changes?',
+        message: 'These settings have not been saved.',
+      );
       if (confirmed != true || !mounted) return;
     }
     if (mounted) Navigator.pop(context);
@@ -193,7 +186,7 @@ class _CompanyEditorState extends State<_CompanyEditor> {
                           validator: (value) => (value?.trim().length ?? 0) < 2
                               ? 'Enter the company name.'
                               : null),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: AppSpacing.sm),
                       TextFormField(
                           controller: url,
                           enabled: !saving,
@@ -209,7 +202,7 @@ class _CompanyEditorState extends State<_CompanyEditor> {
                                 ? 'Enter your deployed HTTPS web address.'
                                 : null;
                           }),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: AppSpacing.sm),
                       const Text(
                           'You can complete company details from this APK without a website. Add a web URL later when browser access is deployed.'),
                       if (error != null)

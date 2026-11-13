@@ -25,7 +25,7 @@ import 'package:ajadico_gas/features/attendant/fuel_return_screen.dart';
 import 'package:ajadico_gas/features/attendant/pump_expense_screen.dart';
 import 'package:ajadico_gas/features/attendant/remittance_screen.dart';
 import 'package:ajadico_gas/features/auth/login_screen.dart';
-import 'package:ajadico_gas/features/onboarding/company_setup_screen.dart';
+import 'package:ajadico_gas/features/admin/company_overview_screen.dart';
 import 'package:ajadico_gas/features/cashier/daily_cash_count_screen.dart';
 import 'package:ajadico_gas/features/cashier/verify_submission_screen.dart';
 import 'package:ajadico_gas/features/credit/credit_customers_screen.dart';
@@ -104,28 +104,31 @@ void main() {
         lastRepayment: '12 Oct 2026',
         dueDate: '30 days',
         status: CustomerCreditStatus.current));
+    final assignedPumps = List<NozzleItem>.of(state.nozzles);
     state.setCurrentUser(const UserProfile(
         id: 'fixture-attendant',
         displayName: 'Test attendant',
         fullName: 'Test attendant',
         role: UserRole.attendant,
         stationName: 'Test station'));
+    state.setAssignedShiftForTesting(pumps: assignedPumps);
     state.submitRemittance(
         cash: 550000,
         posCard: 50000,
         posTransfer: 30000,
         bankTransfer: 0,
         credit: 0,
-        evidencePhotos: []);
-    state.verifyShiftSubmission(
-        submissionId: state.submissions.first.id,
-        cashierComment: 'Test fixture');
+        evidencePhotos: ['storage://remittance-evidence/test/fixture.jpg']);
+    // Segregation of duties: the attendant hands over, the cashier verifies.
     state.setCurrentUser(const UserProfile(
         id: 'fixture-cashier',
         displayName: 'Test cashier',
         fullName: 'Test cashier',
         role: UserRole.cashier,
         stationName: 'Test station'));
+    state.verifyShiftSubmission(
+        submissionId: state.submissions.first.id,
+        cashierComment: 'Test fixture');
     state.recordExpense(
         category: 'Maintenance',
         amount: 24000,
@@ -226,7 +229,7 @@ void main() {
     await tester.tap(find.text('People & access').first);
     await tester.pump(const Duration(milliseconds: 300));
     expect(selected, 'people');
-    expect(find.text('Staff directory'), findsOneWidget);
+    expect(find.text('Manage your team'), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, 'Nobody');
     await tester.pump();
     expect(find.byTooltip('Clear search'), findsOneWidget);
@@ -251,7 +254,7 @@ void main() {
     await tester.tap(find.text('People & access').first);
     await tester.pumpAndSettle();
     expect(selected, 'people');
-    expect(find.text('Staff directory'), findsOneWidget);
+    expect(find.text('Manage your team'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await capture('04-mobile-directory');
 
@@ -325,6 +328,13 @@ void main() {
       await mount(screens[name]!(), const Size(390, 844), dark: true);
       await capture('$name-dark');
     }
+    // Receiving repayments belongs to the cashier workspace, not Admin/Director.
+    state.setCurrentUser(const UserProfile(
+        id: 'fixture-cashier',
+        displayName: 'Test cashier',
+        fullName: 'Test cashier',
+        role: UserRole.cashier,
+        stationName: 'Test station'));
     await mount(CreditCustomersScreen(onBack: noop), const Size(390, 844));
     expect(find.byType(DataTable), findsNothing);
     await tester.ensureVisible(find.text('Repayment'));
@@ -343,6 +353,12 @@ void main() {
         find.byType(TextField).first, 'No matching customer');
     await tester.pump();
     expect(find.text('Test fleet account'), findsNothing);
+    state.setCurrentUser(const UserProfile(
+        id: 'fixture-director',
+        displayName: 'Test director',
+        fullName: 'Test director',
+        role: UserRole.director,
+        stationName: 'Test station'));
     await mount(CompanyReportsScreen(onBack: noop), const Size(390, 844));
     await tester.tap(find.text('Fuel stock'));
     await tester.pumpAndSettle();
@@ -369,23 +385,18 @@ void main() {
             role: UserRole.director,
             stationName: 'Test station'));
     await tester.pumpAndSettle();
-    expect(find.byType(CompanySetupScreen), findsOneWidget);
-    // This shell-layout fixture has no Auth backend. Explicitly defer setup via
-    // the callback; this is not proof of a successful activation/onboarding.
-    tester
-        .widget<CompanySetupScreen>(find.byType(CompanySetupScreen))
-        .onContinue();
-    await tester.pumpAndSettle();
+    expect(find.byType(CompanyOverviewScreen), findsOneWidget);
     await capture('07-director-workspace');
     final priceNavigation = find.text('Fuel prices');
-    await tester.ensureVisible(priceNavigation);
+    await tester.scrollUntilVisible(priceNavigation, 250,
+        scrollable: find.byType(Scrollable).first);
     await tester.tap(priceNavigation);
     await tester.pumpAndSettle();
     expect(find.byType(PriceChangeScreen), findsOneWidget);
     await tester.enterText(find.byType(TextField).at(1), 'Review instruction');
     final overviewNavigation = find.text('Financial overview');
-    await tester.scrollUntilVisible(overviewNavigation, -200,
-        scrollable: find.byType(Scrollable).first);
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, 500));
+    await tester.pumpAndSettle();
     await tester.tap(overviewNavigation);
     await tester.pumpAndSettle();
     expect(find.text('Leave this page?'), findsOneWidget);
@@ -406,6 +417,7 @@ void main() {
             fullName: 'Test attendant',
             role: UserRole.attendant,
             stationName: 'Test station'));
+    state.setAssignedShiftForTesting(pumps: assignedPumps);
     await tester.pumpAndSettle();
     expect(find.byType(AttendantHomeScreen), findsOneWidget);
     await tester.ensureVisible(find.text('Record closing readings'));
@@ -418,10 +430,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ClosingReadingsScreen), findsNothing);
     expect(find.byType(AttendantHomeScreen), findsOneWidget);
-    await tester.ensureVisible(find.text('Review & submit final handover'));
-    await tester.tap(find.text('Review & submit final handover'));
-    await tester.pumpAndSettle();
-    expect(find.text('Final Shift Handover'), findsOneWidget);
+    expect(find.byType(RemittanceScreen), findsOneWidget);
+    expect(find.text('Shift handover'), findsOneWidget);
     await tester.tap(find.byTooltip('Back').last);
     await tester.pumpAndSettle();
     expect(find.byType(RemittanceScreen), findsNothing);

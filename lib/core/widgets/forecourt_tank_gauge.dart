@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../utils/currency_formatter.dart';
+import '../theme/app_spacing.dart';
 
 /// Recorded volume as a share of capacity, not a simulation of physical fuel height.
 class ForecourtTankGauge extends StatelessWidget {
@@ -112,7 +113,7 @@ class ForecourtTankGauge extends StatelessWidget {
                           horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
                           color: colors.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(6)),
+                          borderRadius: AppRadii.controlRadius),
                       child: Text(productName,
                           style: TextStyle(
                               fontSize: 12,
@@ -140,7 +141,7 @@ class ForecourtTankGauge extends StatelessWidget {
                       height: 1.2,
                       fontWeight: FontWeight.w700,
                       color: colors.onSurface)),
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.sm),
               Wrap(spacing: 12, runSpacing: 4, children: [
                 Text(
                     percent == null
@@ -157,7 +158,7 @@ class ForecourtTankGauge extends StatelessWidget {
                     style: TextStyle(
                         fontSize: 12, color: colors.onSurfaceVariant)),
               ]),
-              const SizedBox(height: 8),
+              const SizedBox(height: AppSpacing.xs),
               if (usable)
                 LinearProgressIndicator(
                   key: const ValueKey('tank-capacity-bar'),
@@ -182,7 +183,7 @@ class ForecourtTankGauge extends StatelessWidget {
                     'Recorded volume exceeds capacity. Check the measurement and tank setup.',
                     style: TextStyle(fontSize: 12, color: colors.error)),
               ],
-              const SizedBox(height: 16),
+              const SizedBox(height: AppSpacing.md),
               Divider(height: 1, color: colors.outlineVariant),
               const SizedBox(height: 14),
               LayoutBuilder(builder: (context, constraints) {
@@ -200,7 +201,7 @@ class ForecourtTankGauge extends StatelessWidget {
                         .map((metric) => SizedBox(width: width, child: metric))
                         .toList());
               }),
-              const SizedBox(height: 16),
+              const SizedBox(height: AppSpacing.md),
               Text(readingNote,
                   style:
                       TextStyle(fontSize: 12, color: colors.onSurfaceVariant)),

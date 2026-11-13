@@ -121,16 +121,22 @@ void main() {
         throwsArgumentError);
 
     state.setCurrentUser(const UserProfile(
-        id: 'test-director',
-        displayName: 'Test director',
-        fullName: 'Test director',
-        role: UserRole.director,
+        id: 'test-cashier',
+        displayName: 'Test cashier',
+        fullName: 'Test cashier',
+        role: UserRole.cashier,
         stationName: 'Test station'));
     final deposit = await state.recordBankDeposit(
         amount: 100,
         bankName: 'Test destination',
         bearerName: 'Test bearer',
         tellerNumber: 'TEST');
+    state.setCurrentUser(const UserProfile(
+        id: 'test-director',
+        displayName: 'Test director',
+        fullName: 'Test director',
+        role: UserRole.director,
+        stationName: 'Test station'));
     expect(await state.confirmBankDeposit(deposit!.id), isFalse);
     expect(deposit.isConfirmed, isFalse);
     expect(deposit.status, 'awaiting_bank');
@@ -140,10 +146,20 @@ void main() {
 
     var backed = false;
     await tester.pumpWidget(MaterialApp(
+        key: UniqueKey(),
         theme: AppTheme.lightTheme,
-        home:
-            FuelDeliveryScreen(onBack: () => backed = true, onSuccess: () {})));
-    await tester.pump();
+        home: Builder(
+            builder: (context) => Scaffold(
+                body: FilledButton(
+                    onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                            builder: (_) => FuelDeliveryScreen(
+                                onBack: () => backed = true,
+                                onSuccess: () {}))),
+                    child: const Text('Open delivery'))))));
+    await tester.tap(find.text('Open delivery'));
+    await tester.pumpAndSettle();
     await tester.enterText(
         find.byType(TextFormField).first, 'Test supplier draft');
     expect(ShellBackGuard.hasUnsavedWork, isTrue);

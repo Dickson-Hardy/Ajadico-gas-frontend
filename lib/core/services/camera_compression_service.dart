@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import '../network/supabase_repository.dart';
 import '../offline/offline_sync_service.dart';
 import '../offline/sync_queue_item.dart';
+import '../storage/evidence_reference.dart';
 
 /// Metadata for compressed photographic evidence
 class CompressedImageResult {
@@ -67,6 +67,21 @@ class CameraCompressionService {
       CameraCompressionService._internal();
   CameraCompressionService._internal();
 
+  /// A form owns its draft across wizard steps. Closing that form discards
+  /// evidence; merely unmounting the camera picker between steps does not.
+  void discardDraftEvidence(
+      Iterable<CompressedImageResult> photos, QueueOwner owner) {
+    for (final photo in List<CompressedImageResult>.of(photos)) {
+      final ref = EvidenceReference.parse(photo.remoteStorageUrl);
+      if (ref == null) continue;
+      unawaited(OfflineSyncService.instance
+          .discardEvidence(bucket: ref.bucket, path: ref.path, owner: owner)
+          .catchError((Object error) {
+        debugPrint('Draft evidence cleanup could not be queued: $error');
+      }));
+    }
+  }
+
   /// Real capture pipeline: processes actual camera bytes (already platform-compressed
   /// by the picker at capture time) and records their true sizes. No fabricated data.
   Future<CompressedImageResult> processAndCompressPhoto({
@@ -126,7 +141,7 @@ class CameraCompressionService {
     final sessionRepo = repo.snapshotForAuthenticatedSession();
 
     final storagePath =
-        '$stationId/${image.capturedAt.toIso8601String().substring(0, 10)}/${image.fileName}';
+        '$stationId/${originatingOwner.profileId}/${image.capturedAt.toIso8601String().substring(0, 10)}/${image.fileName}';
 
     if (syncService.isOnline && sessionRepo != null) {
       try {

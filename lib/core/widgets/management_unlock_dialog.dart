@@ -5,6 +5,7 @@ import '../security/kiosk_security_manager.dart';
 import '../../features/auth/management_credentials.dart';
 import '../../models/user_profile.dart';
 import '../../state/station_app_state.dart';
+import '../theme/app_spacing.dart';
 
 Future<void> showManagementUnlockDialog(BuildContext context,
         {VoidCallback? onUnlocked}) =>
@@ -95,7 +96,7 @@ class _ManagementUnlockState extends State<_ManagementUnlock> {
               child: Column(mainAxisSize: MainAxisSize.min, children: [
             const Text(
                 'An active manager for this station or a director must verify their invited email. This does not sign them into the attendant workspace.'),
-            const SizedBox(height: 16),
+            const SizedBox(height: AppSpacing.md),
             TextField(
                 controller: email,
                 enabled: !busy && requestedEmail == null,
@@ -104,7 +105,7 @@ class _ManagementUnlockState extends State<_ManagementUnlock> {
                 decoration:
                     const InputDecoration(labelText: 'Management email')),
             if (requestedEmail != null) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.sm),
               TextField(
                   controller: code,
                   enabled: !busy,

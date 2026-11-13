@@ -1,3 +1,6 @@
+import '../../core/widgets/workspace_app_bar.dart';
+import '../../core/widgets/operational_form_scaffold.dart';
+import '../../core/widgets/operational_layout.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -7,6 +10,8 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/forecourt_sync_bar.dart';
 import '../../models/nozzle.dart';
 import '../../state/station_app_state.dart';
+import '../../core/widgets/discard_changes_dialog.dart';
+import '../../core/theme/app_spacing.dart';
 
 class ClosingReadingsScreen extends StatefulWidget {
   final VoidCallback onBack;
@@ -31,12 +36,13 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
   /// Local draft buffer: nothing below is written to StationAppState until
   /// _submit() succeeds, so Cancel always leaves shared state untouched.
   final Map<int, double> _drafts = {};
+  final Set<int> _touched = {};
   final Map<int, String?> _errors = {};
   bool _isSubmitting = false;
 
   @override
   bool get hasUnsavedWork =>
-      _drafts.isNotEmpty && !state.closingReadingsSubmitted;
+      _touched.isNotEmpty && !state.closingReadingsSubmitted;
 
   @override
   void initState() {
@@ -77,6 +83,7 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
   void _onClosingChanged(NozzleItem nozzle, String val) {
     final cleaned = val.replaceAll(',', '').trim();
     setState(() {
+      _touched.add(nozzle.nozzleNumber);
       if (cleaned.isEmpty) {
         _drafts.remove(nozzle.nozzleNumber);
         _errors[nozzle.nozzleNumber] = null;
@@ -98,37 +105,18 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
     });
   }
 
-  void _handleBack() {
+  Future<void> _handleBack() async {
     if (!hasUnsavedWork) {
       widget.onBack();
       return;
     }
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Discard unsaved changes?'),
-        content: const Text(
+    final discard = await confirmDiscardChanges(
+      context,
+      title: 'Discard unsaved changes?',
+      message:
           'This screen still has meter readings that have not been submitted. Leaving now discards them.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Keep Editing'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              widget.onBack();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.bad,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Discard'),
-          ),
-        ],
-      ),
     );
+    if (discard && mounted) widget.onBack();
   }
 
   void _submit() {
@@ -136,7 +124,9 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
         _nozzles.isEmpty ||
         _nozzles.any((n) => n.pricePerLitre <= 0)) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: const Text(
+          backgroundColor: AppColors.bad,
+          behavior: SnackBarBehavior.floating,
+          content: Text(
               'Configure a station, pumps and retail prices before submitting readings.')));
       return;
     }
@@ -163,8 +153,8 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
         const SnackBar(
           backgroundColor: AppColors.bad,
           behavior: SnackBarBehavior.floating,
-          content: const Text(
-              'Please correct meter reading errors before submitting.'),
+          content:
+              Text('Please correct meter reading errors before submitting.'),
         ),
       );
       return;
@@ -191,8 +181,7 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
         const SnackBar(
           backgroundColor: AppColors.bad,
           behavior: SnackBarBehavior.floating,
-          content:
-              const Text('Could not save closing readings. Please try again.'),
+          content: Text('Could not save closing readings. Please try again.'),
         ),
       );
     } finally {
@@ -202,8 +191,16 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
+    return OperationalFormScaffold(
+      stationName: state.currentStationName,
+      taskTitle: 'Closing readings',
+      guidance: const [
+        'Read the meter for each nozzle assigned to your shift.',
+        'Enter the full closing reading and check the litres sold.',
+        'Save the readings, then complete your shift handover.'
+      ],
+      appBar: WorkspaceAppBar(
+        context: context,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           tooltip: 'Back',
@@ -212,7 +209,7 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Closing Meter Readings',
+            const Text('Closing readings',
                 style:
                     const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             Text(
@@ -232,36 +229,24 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
               stationName: '${state.currentStationName} · Forecourt'),
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(AppSpacing.lg),
               child: Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 800),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Record closing pump meter dials',
-                        style: TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold,
-                          color: Theme.of(context).colorScheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Type the mechanical dial on each dispenser nozzle. Litres and sales value calculate dynamically.',
-                        style: TextStyle(
-                            fontSize: 15,
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant),
-                      ),
-                      const SizedBox(height: 16),
+                      const OperationalPageHeader(
+                          eyebrow: 'STATION OPERATIONS',
+                          title: 'Enter closing readings',
+                          description:
+                              'Read each assigned nozzle meter. Enter its closing reading to calculate litres sold and sales value.'),
 
                       // Nozzle Input Cards
                       if (_nozzles.isEmpty)
                         Card(
                           child: Padding(
-                            padding: const EdgeInsets.all(24),
+                            padding: const EdgeInsets.all(AppSpacing.xl),
                             child: Center(
                               child: Column(
                                 children: [
@@ -270,7 +255,7 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                                       color: Theme.of(context)
                                           .colorScheme
                                           .onSurfaceVariant),
-                                  const SizedBox(height: 12),
+                                  const SizedBox(height: AppSpacing.sm),
                                   Text(
                                     'No active pumps assigned to this shift',
                                     style: TextStyle(
@@ -300,30 +285,25 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                         final litresSold = _litresSoldFor(nozzle);
                         return Card(
                           child: Padding(
-                            padding: const EdgeInsets.all(16),
+                            padding: const EdgeInsets.all(AppSpacing.md),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        '${nozzle.label} · ${nozzle.productName}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 18,
-                                          fontWeight: FontWeight.bold,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .onSurface,
-                                        ),
+                                LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final titleText = Text(
+                                      '${nozzle.label} · ${nozzle.productName}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.bold,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurface,
                                       ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Container(
+                                    );
+                                    final priceBadge = Container(
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 8, vertical: 2),
                                       decoration: BoxDecoration(
@@ -331,7 +311,7 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                                             .colorScheme
                                             .onSurface
                                             .withValues(alpha: 0.06),
-                                        borderRadius: BorderRadius.circular(4),
+                                        borderRadius: AppRadii.badgeRadius,
                                       ),
                                       child: Text(
                                         'Tank ${nozzle.tankCode} · ${CurrencyFormatter.formatNaira(nozzle.pricePerLitre)}/L',
@@ -341,10 +321,30 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                                             fontSize: 12,
                                             fontWeight: FontWeight.w600),
                                       ),
-                                    ),
-                                  ],
+                                    );
+                                    if (constraints.maxWidth < 300) {
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          titleText,
+                                          const SizedBox(height: AppSpacing.xs),
+                                          priceBadge,
+                                        ],
+                                      );
+                                    }
+                                    return Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(child: titleText),
+                                        const SizedBox(width: AppSpacing.xs),
+                                        Flexible(child: priceBadge),
+                                      ],
+                                    );
+                                  },
                                 ),
-                                const SizedBox(height: 12),
+                                const SizedBox(height: AppSpacing.sm),
                                 Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
@@ -370,7 +370,7 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                                         ],
                                       ),
                                     ),
-                                    const SizedBox(width: 12),
+                                    const SizedBox(width: AppSpacing.sm),
                                     Expanded(
                                       flex: 2,
                                       child: Column(
@@ -388,6 +388,9 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                                           TextField(
                                             controller: _controllers[
                                                 nozzle.nozzleNumber],
+                                            style: const TextStyle(
+                                                fontSize: 18,
+                                                fontWeight: FontWeight.bold),
                                             keyboardType: const TextInputType
                                                 .numberWithOptions(
                                                 decimal: true),
@@ -410,15 +413,15 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 12),
+                                const SizedBox(height: AppSpacing.sm),
                                 Container(
                                   width: double.infinity,
-                                  padding: const EdgeInsets.all(12),
+                                  padding: const EdgeInsets.all(AppSpacing.sm),
                                   decoration: BoxDecoration(
                                     color: Theme.of(context)
                                         .colorScheme
                                         .surfaceContainerLow,
-                                    borderRadius: BorderRadius.circular(6),
+                                    borderRadius: AppRadii.controlRadius,
                                   ),
                                   child: Column(
                                     crossAxisAlignment:
@@ -449,7 +452,7 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                       // Total Summary Card
                       Card(
                         child: Padding(
-                          padding: const EdgeInsets.all(16),
+                          padding: const EdgeInsets.all(AppSpacing.md),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
@@ -463,7 +466,7 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                                       color: Theme.of(context)
                                           .colorScheme
                                           .onSurfaceVariant)),
-                              const SizedBox(height: 12),
+                              const SizedBox(height: AppSpacing.sm),
                               Text(
                                 CurrencyFormatter.formatNaira(
                                     _totalExpectedSales),
@@ -496,18 +499,19 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
               flex: 2,
               child: ElevatedButton.icon(
                 icon: _isSubmitting
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 18,
                         height: 18,
-                        child: const CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.white),
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Theme.of(context).colorScheme.onPrimary),
                       )
                     : const Icon(Icons.check_circle_outline),
                 onPressed: (_isSubmitting || _nozzles.isEmpty) ? null : _submit,
                 label: const Text('Save dials & proceed to remittance'),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: AppSpacing.sm),
             Expanded(
               child: OutlinedButton(
                 onPressed: _handleBack,

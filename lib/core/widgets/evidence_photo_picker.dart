@@ -3,13 +3,16 @@ import 'package:image_picker/image_picker.dart';
 import '../constants/app_colors.dart';
 import '../services/camera_compression_service.dart';
 import '../offline/offline_sync_service.dart';
+import '../storage/evidence_reference.dart';
 import '../network/supabase_repository.dart';
 import '../../state/station_app_state.dart';
+import '../theme/app_spacing.dart';
 
 /// Interactive Forecourt Photo Evidence Picker with real-time compression audit
 /// (BRD §4.3 & §3.7)
 class EvidencePhotoPicker extends StatefulWidget {
   final String title;
+  final String? subtitle;
   final String photoType; // 'pos_slip', 'bank_transfer', 'waybill', 'tank_dip'
   final String stationName;
   final String staffName;
@@ -21,10 +24,11 @@ class EvidencePhotoPicker extends StatefulWidget {
   const EvidencePhotoPicker({
     super.key,
     required this.title,
-    required this.photoType,
-    required this.stationName,
-    required this.staffName,
-    required this.bucketName,
+    this.subtitle,
+    this.photoType = 'general',
+    this.stationName = '',
+    this.staffName = '',
+    this.bucketName = 'evidence',
     required this.onPhotosChanged,
     this.initialPhotos = const [],
     this.maxPhotos = 4,
@@ -37,6 +41,17 @@ class EvidencePhotoPicker extends StatefulWidget {
 class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
   final List<CompressedImageResult> _photos = [];
   bool _isProcessing = false;
+  final _owner = OfflineSyncService.instance.captureOwner;
+  final Set<String> _capturedHere = {};
+
+  Future<void> _discard(CompressedImageResult photo) async {
+    if (!_capturedHere.contains(photo.localId)) return;
+    final ref = EvidenceReference.parse(photo.remoteStorageUrl);
+    if (ref == null) return;
+    await OfflineSyncService.instance
+        .discardEvidence(bucket: ref.bucket, path: ref.path, owner: _owner);
+    _capturedHere.remove(photo.localId);
+  }
 
   @override
   void initState() {
@@ -82,7 +97,11 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
         owner: owner,
       );
 
-      if (!mounted || !sync.isCurrentOwner(owner)) return;
+      _capturedHere.add(uploaded.localId);
+      if (!mounted || !sync.isCurrentOwner(owner)) {
+        await _discard(uploaded);
+        return;
+      }
       setState(() {
         _photos.add(uploaded);
         _isProcessing = false;
@@ -104,9 +123,24 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
     }
   }
 
-  void _removePhoto(int index) {
+  Future<void> _removePhoto(int index) async {
+    if (_isProcessing) return;
+    final photo = _photos[index];
+    setState(() => _isProcessing = true);
+    try {
+      await _discard(photo);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isProcessing = false);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Could not queue photo removal. Please retry.')));
+      }
+      return;
+    }
+    if (!mounted) return;
     setState(() {
-      _photos.removeAt(index);
+      _photos.remove(photo);
+      _isProcessing = false;
     });
     widget.onPhotosChanged(_photos);
   }
@@ -116,7 +150,7 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
     final bytes = photo.imageBytes;
     if (bytes != null && bytes.isNotEmpty) {
       return ClipRRect(
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: AppRadii.controlRadius,
         child: Image.memory(
           bytes,
           width: double.infinity,
@@ -135,7 +169,7 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
             final url = snapshot.data;
             if (url == null) return _thumbnailPlaceholder();
             return ClipRRect(
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: AppRadii.controlRadius,
                 child: Image.network(url,
                     width: double.infinity,
                     height: thumbHeight,
@@ -153,7 +187,7 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
       height: 56,
       decoration: BoxDecoration(
         color: AppColors.lightBackground,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: AppRadii.controlRadius,
       ),
       child: const Icon(Icons.photo_library_outlined,
           size: 22, color: AppColors.slate),
@@ -162,6 +196,8 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -172,32 +208,43 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
                 children: [
                   const Icon(Icons.camera_alt_outlined,
                       size: 18, color: AppColors.primary),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: AppSpacing.xs),
                   Expanded(
                     child: Text(
                       widget.title,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
-                        color: AppColors.ink,
+                        color: scheme.onSurface,
                       ),
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: AppSpacing.xs),
             Text(
               '${_photos.length}/${widget.maxPhotos}',
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 12,
-                  color: AppColors.slate,
+                  color: scheme.onSurfaceVariant,
                   fontWeight: FontWeight.w600),
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        if (widget.subtitle != null) ...[
+          const SizedBox(height: 3),
+          Text(
+            widget.subtitle!,
+            style: TextStyle(
+              fontSize: 12,
+              color: scheme.onSurfaceVariant,
+              height: 1.3,
+            ),
+          ),
+        ],
+        const SizedBox(height: AppSpacing.xs),
         // Photos gallery & capture button
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -207,13 +254,15 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
               if (_photos.length < widget.maxPhotos)
                 InkWell(
                   onTap: _isProcessing ? null : _captureAndCompress,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: AppRadii.dialogRadius,
                   child: Container(
                     width: 130,
                     height: 160,
                     decoration: BoxDecoration(
-                      color: AppColors.lightBackground,
-                      borderRadius: BorderRadius.circular(10),
+                      color: dark
+                          ? AppColors.darkInput
+                          : AppColors.lightBackground,
+                      borderRadius: AppRadii.dialogRadius,
                       border: Border.all(
                         color: AppColors.primary.withValues(alpha: 0.4),
                         style: BorderStyle.solid,
@@ -231,7 +280,7 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
                                   child: CircularProgressIndicator(
                                       strokeWidth: 2, color: AppColors.primary),
                                 ),
-                                SizedBox(height: 8),
+                                SizedBox(height: AppSpacing.xs),
                                 Text(
                                   'Compressing...',
                                   style: TextStyle(
@@ -242,28 +291,31 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
                               ],
                             ),
                           )
-                        : const Column(
+                        : Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               CircleAvatar(
                                 radius: 18,
-                                backgroundColor: AppColors.lightEmerald,
+                                backgroundColor: dark
+                                    ? AppColors.darkOkSurface
+                                    : AppColors.lightEmerald,
                                 child: Icon(Icons.add_a_photo,
                                     color: AppColors.primary, size: 18),
                               ),
-                              SizedBox(height: 6),
-                              Text(
+                              const SizedBox(height: 6),
+                              const Text(
                                 'Take Photo',
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w700,
                                     color: AppColors.primary),
                               ),
-                              SizedBox(height: 2),
+                              const SizedBox(height: 2),
                               Text(
                                 '< 150KB Target',
                                 style: TextStyle(
-                                    fontSize: 12, color: AppColors.slate),
+                                    fontSize: 12,
+                                    color: scheme.onSurfaceVariant),
                               ),
                             ],
                           ),
@@ -282,10 +334,10 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
                       Container(
                         width: 150,
                         height: 160,
-                        padding: const EdgeInsets.all(8),
+                        padding: const EdgeInsets.all(AppSpacing.xs),
                         decoration: BoxDecoration(
                           color: AppColors.ink,
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: AppRadii.dialogRadius,
                           border: Border.all(color: AppColors.border),
                         ),
                         child: Column(
@@ -299,7 +351,7 @@ class _EvidencePhotoPickerState extends State<EvidencePhotoPicker> {
                                 color: photo.isUploaded
                                     ? AppColors.emerald.withValues(alpha: 0.2)
                                     : AppColors.amber.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(4),
+                                borderRadius: AppRadii.badgeRadius,
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,

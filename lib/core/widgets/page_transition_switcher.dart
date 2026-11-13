@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-/// Wraps view switches with subtle, 60fps fade-and-slide page transitions.
+/// Wraps view switches with subtle, 60fps fade-and-slide page transitions
+/// calibrated with Emil Kowalski's custom ease-out curve.
 class PageTransitionSwitcher extends StatelessWidget {
   final Widget child;
   final Duration duration;
@@ -8,20 +9,23 @@ class PageTransitionSwitcher extends StatelessWidget {
   const PageTransitionSwitcher({
     super.key,
     required this.child,
-    this.duration = const Duration(milliseconds: 220),
+    this.duration = const Duration(milliseconds: 180),
   });
 
   @override
   Widget build(BuildContext context) {
     return AnimatedSwitcher(
       duration: duration,
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
+      switchInCurve: const Cubic(0.23, 1.0, 0.32, 1.0),
+      switchOutCurve: const Cubic(0.23, 1.0, 0.32, 1.0),
       transitionBuilder: (child, animation) {
         final slideAnimation = Tween<Offset>(
-          begin: const Offset(0.0, 0.025), // Subtle 2.5% vertical offset
+          begin: const Offset(0.0, 0.015), // Subtle 1.5% vertical offset
           end: Offset.zero,
-        ).animate(animation);
+        ).animate(CurvedAnimation(
+          parent: animation,
+          curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+        ));
 
         return FadeTransition(
           opacity: animation,

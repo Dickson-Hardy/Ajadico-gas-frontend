@@ -1,10 +1,17 @@
+import '../../core/widgets/workspace_app_bar.dart';
+import '../../core/widgets/operational_layout.dart';
+import '../../core/widgets/operational_form_scaffold.dart';
+import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/status_chip.dart';
+import '../../core/widgets/restricted_access_view.dart';
 import '../../models/user_profile.dart';
 import '../../state/station_app_state.dart';
+import '../../core/widgets/kpi_card.dart';
+import '../../core/theme/app_spacing.dart';
 
 class AttendantSalaryLedgerScreen extends StatefulWidget {
   final VoidCallback onBack;
@@ -19,8 +26,11 @@ class AttendantSalaryLedgerScreen extends StatefulWidget {
 class _AttendantSalaryLedgerScreenState
     extends State<AttendantSalaryLedgerScreen> {
   final state = StationAppState.instance;
+  final _waiverReason = TextEditingController();
   int _selectedTab = 0; // 0 = Discrepancy Queue, 1 = Monthly Payroll Settlement
-  String _selectedMonth = 'October 2026';
+  String _selectedMonth = DateFormat('MMMM yyyy').format(DateTime.now());
+  String _stationFilter = 'All';
+  String _statusFilter = 'All';
 
   static const List<String> _monthNames = [
     'January',
@@ -57,6 +67,7 @@ class _AttendantSalaryLedgerScreenState
 
   @override
   void dispose() {
+    _waiverReason.dispose();
     state.removeListener(_onStateChanged);
     super.dispose();
   }
@@ -66,6 +77,8 @@ class _AttendantSalaryLedgerScreenState
   }
 
   Future<void> _approveDeduction(SalaryAdjustment adj) async {
+    final dialogDark = Theme.of(context).brightness == Brightness.dark;
+    final dialogScheme = Theme.of(context).colorScheme;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -76,27 +89,57 @@ class _AttendantSalaryLedgerScreenState
           children: [
             Text(
               '${adj.attendantName} · ${adj.station}',
-              style: const TextStyle(
+              style: TextStyle(
                   fontWeight: FontWeight.bold,
                   fontSize: 15,
-                  color: AppColors.ink),
+                  color: dialogScheme.onSurface),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppSpacing.xs),
             Text(
               'Deduction: ${CurrencyFormatter.formatNaira(adj.amount.abs())}',
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
-                  color: AppColors.ink),
+                  color: dialogScheme.onSurface),
             ),
             Text(
               'Shift Reference: ${adj.shiftRef}',
-              style: const TextStyle(fontSize: 13, color: AppColors.slate),
+              style:
+                  TextStyle(fontSize: 13, color: dialogScheme.onSurfaceVariant),
             ),
-            const SizedBox(height: 12),
-            const Text(
+            const SizedBox(height: AppSpacing.sm),
+            Text(
               'This amount will be deducted from the attendant\'s payroll once the monthly settlement is executed.',
-              style: TextStyle(fontSize: 12, color: AppColors.muted),
+              style:
+                  TextStyle(fontSize: 12, color: dialogScheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(AppSpacing.xs),
+              decoration: BoxDecoration(
+                color: dialogDark
+                    ? AppColors.darkInput
+                    : AppColors.tableHeaderSurface,
+                borderRadius: AppRadii.controlRadius,
+                border: Border.all(color: dialogScheme.outlineVariant),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.shield_outlined,
+                      size: 15,
+                      color: dialogDark
+                          ? AppColors.darkBankInk
+                          : AppColors.primary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Dual-custody audit trail: Approved under Director authority and tied to the cashier verified shift ledger.',
+                      style: TextStyle(
+                          fontSize: 11, color: dialogScheme.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -119,7 +162,20 @@ class _AttendantSalaryLedgerScreenState
     );
     if (confirm != true || !mounted) return;
 
-    state.approveSalaryDeduction(adj.id);
+    try {
+      state.approveSalaryDeduction(adj.id);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppColors.bad,
+            behavior: SnackBarBehavior.floating,
+            content: Text('Could not approve deduction: $e'),
+          ),
+        );
+      }
+      return;
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -133,56 +189,114 @@ class _AttendantSalaryLedgerScreenState
   }
 
   Future<void> _waiveShortage(SalaryAdjustment adj) async {
+    _waiverReason.clear();
+    final dialogDark = Theme.of(context).brightness == Brightness.dark;
+    final dialogScheme = Theme.of(context).colorScheme;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Waive discrepancy?'),
-        content: Column(
+        content: SingleChildScrollView(
+            child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               '${adj.attendantName} · ${adj.station}',
-              style: const TextStyle(
+              style: TextStyle(
                   fontWeight: FontWeight.bold,
                   fontSize: 15,
-                  color: AppColors.ink),
+                  color: dialogScheme.onSurface),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppSpacing.xs),
             Text(
               'Variance: ${CurrencyFormatter.formatVariance(adj.amount)}',
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
-                  color: AppColors.ink),
+                  color: dialogScheme.onSurface),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              'Waiving records the operational review decision permanently and removes this variance from payroll deductions.',
+              style:
+                  TextStyle(fontSize: 12, color: dialogScheme.onSurfaceVariant),
             ),
             const SizedBox(height: 12),
-            const Text(
-              'Waiving records the operational review decision permanently and removes this variance from payroll deductions.',
-              style: TextStyle(fontSize: 12, color: AppColors.muted),
+            TextField(
+                controller: _waiverReason,
+                maxLength: 2000,
+                decoration: const InputDecoration(
+                    labelText: 'Reason for waiving this difference',
+                    helperText:
+                        'Required. Kept with the original decision in the audit trail.')),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(AppSpacing.xs),
+              decoration: BoxDecoration(
+                color: dialogDark
+                    ? AppColors.darkInput
+                    : AppColors.tableHeaderSurface,
+                borderRadius: AppRadii.controlRadius,
+                border: Border.all(color: dialogScheme.outlineVariant),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.shield_outlined,
+                      size: 15,
+                      color: dialogDark
+                          ? AppColors.darkBankInk
+                          : AppColors.primary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Dual-custody audit trail: Operational waiver authorized by Director; recorded permanently in audit logs.',
+                      style: TextStyle(
+                          fontSize: 11, color: dialogScheme.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
-        ),
+        )),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.ok,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(48, 48),
-            ),
-            child:
-                const Text('Waive Shortfall', style: TextStyle(fontSize: 13)),
-          ),
+          ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _waiverReason,
+              builder: (_, value, __) => ElevatedButton(
+                    onPressed: value.text.trim().length < 3
+                        ? null
+                        : () => Navigator.pop(ctx, true),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.ok,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(48, 48),
+                    ),
+                    child: const Text('Waive Shortfall',
+                        style: TextStyle(fontSize: 13)),
+                  )),
         ],
       ),
     );
     if (confirm != true || !mounted) return;
 
-    state.waiveShortage(adj.id);
+    try {
+      state.waiveShortage(adj.id, reason: _waiverReason.text.trim());
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppColors.bad,
+            behavior: SnackBarBehavior.floating,
+            content: Text('Could not waive discrepancy: $e'),
+          ),
+        );
+      }
+      return;
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -195,6 +309,8 @@ class _AttendantSalaryLedgerScreenState
   }
 
   void _confirmExecuteMonthlySettlement() {
+    final dialogDark = Theme.of(context).brightness == Brightness.dark;
+    final dialogScheme = Theme.of(context).colorScheme;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -205,28 +321,63 @@ class _AttendantSalaryLedgerScreenState
           children: [
             Text(
               'This will finalize attendant payroll calculations for $_selectedMonth, automatically deducting all Director-approved forecourt shortages.',
-              style: const TextStyle(fontSize: 14),
+              style: TextStyle(fontSize: 14),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: AppSpacing.sm),
             Container(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(AppSpacing.sm),
               decoration: BoxDecoration(
-                color: AppColors.badSurface,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AppColors.lightCherry),
+                color: dialogDark
+                    ? AppColors.darkBadSurface
+                    : AppColors.badSurface,
+                borderRadius: AppRadii.cardRadius,
+                border: Border.all(
+                    color: dialogDark
+                        ? AppColors.darkBadInk
+                        : AppColors.lightCherry),
               ),
-              child: const Row(
+              child: Row(
                 children: [
                   Icon(Icons.warning_amber_rounded,
-                      color: AppColors.bad, size: 20),
-                  SizedBox(width: 8),
+                      color: dialogDark ? AppColors.darkBadInk : AppColors.bad,
+                      size: 20),
+                  const SizedBox(width: AppSpacing.xs),
                   Expanded(
                     child: Text(
                       'Approved shortages will be marked as "Settled in Payroll" and net wages locked.',
                       style: TextStyle(
                           fontSize: 12,
-                          color: AppColors.bad,
+                          color:
+                              dialogDark ? AppColors.darkBadInk : AppColors.bad,
                           fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: dialogDark
+                    ? AppColors.darkInput
+                    : AppColors.tableHeaderSurface,
+                borderRadius: AppRadii.controlRadius,
+                border: Border.all(color: dialogScheme.outlineVariant),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.shield_outlined,
+                      size: 16,
+                      color: dialogDark
+                          ? AppColors.darkBankInk
+                          : AppColors.primary),
+                  const SizedBox(width: AppSpacing.xs),
+                  Expanded(
+                    child: Text(
+                      'Dual-custody audit trail: Executing settlement finalizes payroll under Director authority (${state.currentUser.fullName}) and irreversibly commits net balances to accounting records.',
+                      style: TextStyle(
+                          fontSize: 11, color: dialogScheme.onSurfaceVariant),
                     ),
                   ),
                 ],
@@ -245,18 +396,50 @@ class _AttendantSalaryLedgerScreenState
             ),
             onPressed: () {
               Navigator.pop(ctx);
-              state.processAllAttendantsPayroll(
-                monthYear: _selectedMonth,
-                settledBy: state.currentUser.displayName,
-              );
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  backgroundColor: AppColors.ok,
-                  behavior: SnackBarBehavior.floating,
-                  content: Text(
-                      '$_selectedMonth Monthly Payroll Settlement completed successfully!'),
-                ),
-              );
+              final darkSettle = Theme.of(ctx).brightness == Brightness.dark;
+              try {
+                final results = state.processAllAttendantsPayroll(
+                  monthYear: _selectedMonth,
+                  settledBy: state.currentUser.displayName,
+                );
+                if (!mounted) return;
+                if (results.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      backgroundColor: darkSettle
+                          ? AppColors.darkWarnSurface
+                          : AppColors.warnSurface,
+                      behavior: SnackBarBehavior.floating,
+                      content: Text(
+                        'No attendants with a configured base salary were settled — nothing was committed for $_selectedMonth.',
+                        style: TextStyle(
+                            color: darkSettle
+                                ? AppColors.darkWarnInk
+                                : AppColors.warnInk),
+                      ),
+                    ),
+                  );
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      backgroundColor: AppColors.ok,
+                      behavior: SnackBarBehavior.floating,
+                      content: Text(
+                          '$_selectedMonth payroll queued: ${results.length} attendant(s). Confirm synchronization before paying.'),
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      backgroundColor: AppColors.bad,
+                      behavior: SnackBarBehavior.floating,
+                      content: Text('Settlement failed: $e'),
+                    ),
+                  );
+                }
+              }
             },
             child: const Text('Confirm & Execute Settlement',
                 style: TextStyle(fontSize: 13)),
@@ -341,8 +524,7 @@ class _AttendantSalaryLedgerScreenState
         state.staff.where((s) => s.role == UserRole.attendant);
     for (var att in enrolledAttendants) {
       final base = att.baseSalary > 0 ? att.baseSalary : null;
-      summaryMap[att.displayName.trim().toLowerCase()] =
-          _AttendantPayrollSummary(
+      summaryMap[att.id] = _AttendantPayrollSummary(
         attendantId: att.id,
         attendantName: att.displayName,
         station: att.stationName.isNotEmpty
@@ -354,10 +536,12 @@ class _AttendantSalaryLedgerScreenState
 
     // 2. Scan salary adjustments
     for (var adj in state.salaryAdjustments) {
-      final key = adj.attendantName.trim().toLowerCase();
+      if (DateFormat('MMMM yyyy').format(adj.recordedAt) != _selectedMonth ||
+          adj.attendantId == null) continue;
+      final key = adj.attendantId!;
       if (!summaryMap.containsKey(key)) {
         summaryMap[key] = _AttendantPayrollSummary(
-          attendantId: 'att-${key.hashCode.abs()}',
+          attendantId: key,
           attendantName: adj.attendantName,
           station:
               adj.station.isNotEmpty ? adj.station : state.currentStationName,
@@ -382,7 +566,7 @@ class _AttendantSalaryLedgerScreenState
     // 3. Check if already settled in payroll settlements history
     for (var settlement in state.payrollSettlements) {
       if (settlement.monthYear == _selectedMonth) {
-        final key = settlement.attendantName.trim().toLowerCase();
+        final key = settlement.attendantId;
         if (summaryMap.containsKey(key)) {
           summaryMap[key]!.isSettled = true;
         }
@@ -398,7 +582,22 @@ class _AttendantSalaryLedgerScreenState
       return _buildRestrictedAccess();
     }
 
-    final adjustments = state.salaryAdjustments;
+    final adjustments = state.salaryAdjustments.where((adj) {
+      if (_stationFilter != 'All' && adj.station != _stationFilter)
+        return false;
+      if (_statusFilter == 'Pending' && adj.status != 'Pending Review') {
+        return false;
+      }
+      if (_statusFilter == 'Approved' &&
+          adj.status != 'Salary Deduction Approved') {
+        return false;
+      }
+      if (_statusFilter == 'Settled' &&
+          !adj.status.contains('Settled in Payroll')) {
+        return false;
+      }
+      return true;
+    }).toList();
     final summaries = _computePayrollSummaries();
 
     final totalBasePayroll =
@@ -410,26 +609,40 @@ class _AttendantSalaryLedgerScreenState
         summaries.fold(0, (sum, s) => sum + s.shortfallShiftsCount);
     final allSettled =
         summaries.isNotEmpty && summaries.every((s) => s.isSettled);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final scheme = Theme.of(context).colorScheme;
+    final okTone = dark ? AppColors.darkOkInk : AppColors.ok;
+    final badTone = dark ? AppColors.darkBadInk : AppColors.bad;
 
-    return Scaffold(
-      appBar: AppBar(
+    return OperationalFormScaffold(
+      stationName: state.currentStationName,
+      taskTitle: 'Pay and shift differences',
+      guidance: const [
+        'Review the shift and supporting records before deciding on a difference.',
+        'Approve a deduction or waive it using the existing review controls.',
+        'Check approved deductions against monthly pay before preparing payroll.'
+      ],
+      appBar: WorkspaceAppBar(
+        context: context,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           tooltip: 'Back',
           onPressed: widget.onBack,
         ),
-        title: const Column(
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Attendant Salary & Payroll Deductions',
+            const Text('Pay and shift differences',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             Text('Review differences and prepare monthly payroll',
-                style: TextStyle(fontSize: 13, color: AppColors.muted)),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
           ],
         ),
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(AppSpacing.lg),
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1000),
@@ -439,27 +652,14 @@ class _AttendantSalaryLedgerScreenState
                 // Top Header with Tab Switcher
                 LayoutBuilder(
                   builder: (context, constraints) {
-                    final titleBlock = Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _selectedTab == 0
-                              ? 'Shift differences'
-                              : 'Monthly payroll',
-                          style: const TextStyle(
-                              fontSize: 24,
-                              fontWeight: FontWeight.bold,
-                              color: AppColors.ink),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _selectedTab == 0
-                              ? 'Review individual shift variances, approve salary deductions, or waive operational differences.'
-                              : 'Reconcile attendant monthly base wages against approved shift shortages.',
-                          style: const TextStyle(
-                              fontSize: 14, color: AppColors.muted),
-                        ),
-                      ],
+                    final titleBlock = OperationalPageHeader(
+                      eyebrow: 'PAY AND SHIFT DIFFERENCES',
+                      title: _selectedTab == 0
+                          ? 'Review shift differences'
+                          : 'Prepare monthly pay',
+                      description: _selectedTab == 0
+                          ? 'Check each shift difference before approving a deduction or waiving it.'
+                          : 'Compare monthly pay with approved deductions for shift shortages.',
                     );
                     final tabSwitch = SegmentedButton<int>(
                       segments: const [
@@ -484,7 +684,7 @@ class _AttendantSalaryLedgerScreenState
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           titleBlock,
-                          const SizedBox(height: 12),
+                          const SizedBox(height: AppSpacing.sm),
                           Align(
                               alignment: Alignment.centerLeft,
                               child: tabSwitch),
@@ -495,37 +695,143 @@ class _AttendantSalaryLedgerScreenState
                     return Row(
                       children: [
                         Expanded(child: titleBlock),
-                        const SizedBox(width: 16),
+                        const SizedBox(width: AppSpacing.md),
                         tabSwitch,
                       ],
                     );
                   },
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: AppSpacing.md),
+
+                // Scope and Dual-Custody Audit Bar
+                Container(
+                  padding: const EdgeInsets.all(AppSpacing.sm),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    border: Border.all(
+                        color: Theme.of(context).colorScheme.outlineVariant),
+                    borderRadius: AppRadii.cardRadius,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.shield_outlined,
+                              size: 16, color: AppColors.primary),
+                          const SizedBox(width: AppSpacing.xs),
+                          Expanded(
+                            child: Text(
+                              'Salary changes need review',
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: scheme.onSurface),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Period: $_selectedMonth',
+                        style: TextStyle(
+                            fontSize: 11, color: scheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Forecourt shift shortages are captured from pump readings, verified by station cashiers, and authorized or waived by the Director before monthly wage settlement.',
+                        style: TextStyle(
+                            fontSize: 11, color: scheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          // Station Filter
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).colorScheme.surface,
+                              borderRadius: AppRadii.controlRadius,
+                              border: Border.all(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .outlineVariant),
+                            ),
+                            child: DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                isExpanded: true,
+                                value: _stationFilter,
+                                isDense: true,
+                                style: TextStyle(
+                                    fontSize: 12, color: scheme.onSurface),
+                                items: [
+                                  const DropdownMenuItem(
+                                      value: 'All',
+                                      child: Text('All Stations')),
+                                  if (state.currentStationName.isNotEmpty)
+                                    DropdownMenuItem(
+                                        value: state.currentStationName,
+                                        child: Text(state.currentStationName)),
+                                ],
+                                onChanged: (val) {
+                                  if (val != null) {
+                                    setState(() => _stationFilter = val);
+                                  }
+                                },
+                              ),
+                            ),
+                          ),
+                          if (_selectedTab == 0) ...[
+                            for (final status in [
+                              'All',
+                              'Pending',
+                              'Approved',
+                              'Settled'
+                            ])
+                              ChoiceChip(
+                                label: Text(status,
+                                    style: const TextStyle(fontSize: 11)),
+                                selected: _statusFilter == status,
+                                onSelected: (_) =>
+                                    setState(() => _statusFilter = status),
+                              ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.md),
 
                 // =============================================================
                 // TAB 0: SHIFT DISCREPANCY QUEUE (DIRECTOR INDIVIDUAL GOVERNANCE)
                 // =============================================================
                 if (_selectedTab == 0) ...[
                   if (adjustments.isEmpty)
-                    const Card(
+                    Card(
                       child: Padding(
-                        padding: EdgeInsets.all(40),
+                        padding: const EdgeInsets.all(40),
                         child: Center(
                           child: Column(
                             children: [
                               Icon(Icons.verified_outlined,
-                                  size: 48, color: AppColors.ok),
-                              SizedBox(height: 12),
+                                  size: 48, color: okTone),
+                              const SizedBox(height: AppSpacing.sm),
                               Text(
                                   'No Attendant Discrepancies Currently Recorded',
                                   style: TextStyle(
                                       fontWeight: FontWeight.bold,
-                                      fontSize: 16)),
-                              SizedBox(height: 4),
+                                      fontSize: 16,
+                                      color: scheme.onSurface)),
+                              const SizedBox(height: 4),
                               Text(
                                   'No unresolved differences are recorded in the loaded scope.',
-                                  style: TextStyle(color: AppColors.muted)),
+                                  style: TextStyle(
+                                      color: scheme.onSurfaceVariant)),
                             ],
                           ),
                         ),
@@ -537,7 +843,7 @@ class _AttendantSalaryLedgerScreenState
                       return Card(
                         margin: const EdgeInsets.only(bottom: 12),
                         child: Padding(
-                          padding: const EdgeInsets.all(16),
+                          padding: const EdgeInsets.all(AppSpacing.md),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -546,23 +852,24 @@ class _AttendantSalaryLedgerScreenState
                                   Flexible(
                                     child: Row(
                                       children: [
-                                        const Icon(Icons.person_outline,
-                                            size: 20, color: AppColors.slate),
-                                        const SizedBox(width: 8),
+                                        Icon(Icons.person_outline,
+                                            size: 20,
+                                            color: scheme.onSurfaceVariant),
+                                        const SizedBox(width: AppSpacing.xs),
                                         Expanded(
                                           child: Text(
                                             '${adj.attendantName} · ${adj.station}',
                                             overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                                 fontSize: 16,
                                                 fontWeight: FontWeight.bold,
-                                                color: AppColors.ink),
+                                                color: scheme.onSurface),
                                           ),
                                         ),
                                       ],
                                     ),
                                   ),
-                                  const SizedBox(width: 12),
+                                  const SizedBox(width: AppSpacing.sm),
                                   StatusChip(
                                     label: isShortage
                                         ? 'Shortage ${CurrencyFormatter.formatNaira(adj.amount.abs())}'
@@ -574,15 +881,16 @@ class _AttendantSalaryLedgerScreenState
                               ),
                               const SizedBox(height: 6),
                               Text('Shift Reference: ${adj.shiftRef}',
-                                  style: const TextStyle(
-                                      fontSize: 13, color: AppColors.muted)),
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      color: scheme.onSurfaceVariant)),
                               const SizedBox(height: 4),
                               Row(
                                 children: [
-                                  const Text('Governance Status: ',
+                                  Text('Review status: ',
                                       style: TextStyle(
                                           fontSize: 13,
-                                          color: AppColors.muted)),
+                                          color: scheme.onSurfaceVariant)),
                                   Text(
                                     adj.status,
                                     style: TextStyle(
@@ -590,18 +898,20 @@ class _AttendantSalaryLedgerScreenState
                                       fontWeight: FontWeight.bold,
                                       color: adj.status ==
                                               'Salary Deduction Approved'
-                                          ? AppColors.bad
+                                          ? badTone
                                           : (adj.status.contains('Settled')
-                                              ? AppColors.ink
+                                              ? scheme.onSurface
                                               : (adj.status ==
                                                       'Waived by Director'
-                                                  ? AppColors.ok
-                                                  : AppColors.warn)),
+                                                  ? okTone
+                                                  : (dark
+                                                      ? AppColors.darkWarnInk
+                                                      : AppColors.warn))),
                                     ),
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 12),
+                              const SizedBox(height: AppSpacing.sm),
                               Row(
                                 mainAxisAlignment: MainAxisAlignment.end,
                                 children: [
@@ -633,8 +943,8 @@ class _AttendantSalaryLedgerScreenState
                                   ] else ...[
                                     Text(
                                       '✓ Decision Recorded: ${adj.status}',
-                                      style: const TextStyle(
-                                          color: AppColors.ink,
+                                      style: TextStyle(
+                                          color: scheme.onSurface,
                                           fontWeight: FontWeight.bold,
                                           fontSize: 13),
                                     ),
@@ -664,28 +974,30 @@ class _AttendantSalaryLedgerScreenState
                         padding: const EdgeInsets.symmetric(
                             horizontal: 14, vertical: 4),
                         decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: AppColors.line),
+                          color: dark ? AppColors.darkCard : scheme.surface,
+                          borderRadius: AppRadii.cardRadius,
+                          border: Border.all(color: scheme.outlineVariant),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             const Icon(Icons.calendar_month,
                                 color: AppColors.primary, size: 18),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: AppSpacing.xs),
                             DropdownButton<String>(
                               value: _selectedMonth,
+                              dropdownColor:
+                                  dark ? AppColors.darkCard : scheme.surface,
                               items: _recentMonths
                                   .map(
                                     (m) => DropdownMenuItem(
                                       value: m,
                                       child: Text(
                                         'Payroll Cycle: $m',
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                             fontWeight: FontWeight.bold,
                                             fontSize: 14,
-                                            color: AppColors.ink),
+                                            color: scheme.onSurface),
                                       ),
                                     ),
                                   )
@@ -696,8 +1008,8 @@ class _AttendantSalaryLedgerScreenState
                               },
                               underline: const SizedBox.shrink(),
                               isDense: true,
-                              icon: const Icon(Icons.arrow_drop_down,
-                                  color: AppColors.slate),
+                              icon: Icon(Icons.arrow_drop_down,
+                                  color: scheme.onSurfaceVariant),
                             ),
                           ],
                         ),
@@ -716,7 +1028,7 @@ class _AttendantSalaryLedgerScreenState
                           ),
                           ElevatedButton.icon(
                             icon: const Icon(Icons.table_chart, size: 16),
-                            label: const Text('Export Excel (CSV)',
+                            label: const Text('Copy payroll CSV',
                                 style: TextStyle(fontSize: 13)),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: AppColors.ok,
@@ -734,7 +1046,9 @@ class _AttendantSalaryLedgerScreenState
                             label: Text(
                                 allSettled
                                     ? 'Settled & Processed'
-                                    : 'Execute Monthly Settlement',
+                                    : (summaries.isEmpty
+                                        ? 'Nothing to Settle'
+                                        : 'Execute Monthly Settlement'),
                                 style: const TextStyle(fontSize: 13)),
                             style: ElevatedButton.styleFrom(
                               backgroundColor:
@@ -742,7 +1056,7 @@ class _AttendantSalaryLedgerScreenState
                               foregroundColor: Colors.white,
                               minimumSize: const Size(48, 48),
                             ),
-                            onPressed: allSettled
+                            onPressed: (allSettled || summaries.isEmpty)
                                 ? null
                                 : _confirmExecuteMonthlySettlement,
                           ),
@@ -750,59 +1064,68 @@ class _AttendantSalaryLedgerScreenState
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: AppSpacing.md),
 
                   // KPI Summary Cards
                   LayoutBuilder(
                     builder: (context, constraints) {
-                      final itemWidth = (constraints.maxWidth - 36) / 4;
+                      // Responsive columns: 4 on wide deskmats, 2 on tablets, 1 on phones.
+                      final columns = constraints.maxWidth >= 650
+                          ? 4
+                          : (constraints.maxWidth >= 420 ? 2 : 1);
+                      final itemWidth =
+                          (constraints.maxWidth - 12 * (columns - 1)) / columns;
                       return Wrap(
                         spacing: 12,
                         runSpacing: 12,
                         children: [
-                          _buildKpiCard(
-                              'Total Base Wages',
-                              CurrencyFormatter.formatNaira(totalBasePayroll),
-                              itemWidth),
-                          _buildKpiCard(
-                              'Shortages Deducted',
-                              CurrencyFormatter.formatVariance(
+                          KpiCard(
+                              label: 'Total Base Wages',
+                              value: CurrencyFormatter.formatNaira(
+                                  totalBasePayroll),
+                              width: itemWidth),
+                          KpiCard(
+                              label: 'Shortages Deducted',
+                              value: CurrencyFormatter.formatVariance(
                                   -totalShortagesDeducted),
-                              itemWidth,
-                              isRed: true),
-                          _buildKpiCard(
-                              'Net Disbursable Payroll',
-                              CurrencyFormatter.formatNaira(totalNetPayable),
-                              itemWidth,
-                              isGreen: true),
-                          _buildKpiCard('Shortfall Shifts Resolved',
-                              '$totalShortfallShifts Shifts', itemWidth,
-                              isBlue: true),
+                              width: itemWidth,
+                              tone: KpiTone.bad),
+                          KpiCard(
+                              label: 'Net Disbursable Payroll',
+                              value: CurrencyFormatter.formatNaira(
+                                  totalNetPayable),
+                              width: itemWidth,
+                              tone: KpiTone.ok),
+                          KpiCard(
+                              label: 'Shortfall Shifts Resolved',
+                              value: '$totalShortfallShifts Shifts',
+                              width: itemWidth,
+                              tone: KpiTone.bank),
                         ],
                       );
                     },
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: AppSpacing.md),
 
                   // Payroll Calculation Breakdown Card
                   Card(
                     child: Padding(
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(AppSpacing.md),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Row(
                             children: [
-                              const Expanded(
+                              Expanded(
                                 child: Text(
                                   'Attendant Wage & Deduction Calculation Ledger',
                                   style: TextStyle(
                                       fontSize: 18,
                                       fontWeight: FontWeight.bold,
-                                      color: AppColors.ink),
+                                      color: scheme.onSurface),
                                 ),
                               ),
-                              const SizedBox(width: 12),
+                              const SizedBox(width: AppSpacing.sm),
                               StatusChip(
                                 label: allSettled
                                     ? 'Payroll Finalized'
@@ -812,28 +1135,29 @@ class _AttendantSalaryLedgerScreenState
                             ],
                           ),
                           const SizedBox(height: 6),
-                          const Text(
+                          Text(
                             'Net Payable = Base Monthly Salary - Approved Shift Shortages. If shortages exceed base salary, remaining balance is carried forward.',
-                            style:
-                                TextStyle(fontSize: 13, color: AppColors.muted),
+                            style: TextStyle(
+                                fontSize: 13, color: scheme.onSurfaceVariant),
                           ),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: AppSpacing.md),
                           if (summaries.isEmpty)
-                            const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 30),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 30),
                               child: Center(
                                 child: Text(
                                     'No pump attendants enrolled in system.',
-                                    style: TextStyle(color: AppColors.muted)),
+                                    style: TextStyle(
+                                        color: scheme.onSurfaceVariant)),
                               ),
                             )
                           else
                             SingleChildScrollView(
                               scrollDirection: Axis.horizontal,
                               child: DataTable(
-                                headingTextStyle: const TextStyle(
+                                headingTextStyle: TextStyle(
                                     fontWeight: FontWeight.bold,
-                                    color: AppColors.ink),
+                                    color: scheme.onSurface),
                                 columns: [
                                   const DataColumn(label: Text('Attendant')),
                                   const DataColumn(label: Text('Station')),
@@ -870,23 +1194,29 @@ class _AttendantSalaryLedgerScreenState
                                   return DataRow(
                                     cells: [
                                       DataCell(Text(s.attendantName,
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.bold))),
-                                      DataCell(Text(s.station)),
+                                          style: TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              color: scheme.onSurface))),
+                                      DataCell(Text(s.station,
+                                          style: TextStyle(
+                                              color: scheme.onSurface))),
                                       DataCell(
                                         _numericCell(
                                           s.baseSalary == null
-                                              ? const Text(
+                                              ? Text(
                                                   'Not set — awaiting Director',
                                                   style: TextStyle(
                                                       fontSize: 12,
-                                                      color: AppColors.warn),
+                                                      color: dark
+                                                          ? AppColors
+                                                              .darkWarnInk
+                                                          : AppColors.warn),
                                                 )
                                               : Text(
                                                   CurrencyFormatter.formatNaira(
                                                       s.baseSalary!),
-                                                  style: const TextStyle(
-                                                      color: AppColors.ink),
+                                                  style: TextStyle(
+                                                      color: scheme.onSurface),
                                                 ),
                                         ),
                                       ),
@@ -902,8 +1232,8 @@ class _AttendantSalaryLedgerScreenState
                                             style: TextStyle(
                                               fontWeight: FontWeight.bold,
                                               color: s.approvedShortages > 0
-                                                  ? AppColors.bad
-                                                  : AppColors.muted,
+                                                  ? badTone
+                                                  : scheme.onSurfaceVariant,
                                             ),
                                           ),
                                         ),
@@ -911,19 +1241,20 @@ class _AttendantSalaryLedgerScreenState
                                       DataCell(
                                         _numericCell(
                                           s.baseSalary == null
-                                              ? const Text(
+                                              ? Text(
                                                   'Pending base salary',
                                                   style: TextStyle(
                                                       fontSize: 12,
-                                                      color: AppColors.muted),
+                                                      color: scheme
+                                                          .onSurfaceVariant),
                                                 )
                                               : Text(
                                                   CurrencyFormatter.formatNaira(
                                                       s.netPayable),
-                                                  style: const TextStyle(
+                                                  style: TextStyle(
                                                       fontWeight:
                                                           FontWeight.bold,
-                                                      color: AppColors.ok),
+                                                      color: okTone),
                                                 ),
                                         ),
                                       ),
@@ -933,20 +1264,22 @@ class _AttendantSalaryLedgerScreenState
                                               ? Text(
                                                   CurrencyFormatter.formatNaira(
                                                       s.carriedDeficit),
-                                                  style: const TextStyle(
-                                                      color: AppColors.bad),
+                                                  style:
+                                                      TextStyle(color: badTone),
                                                 )
-                                              : const Text('None',
+                                              : Text('None',
                                                   style: TextStyle(
-                                                      color: AppColors.muted)),
+                                                      color: scheme
+                                                          .onSurfaceVariant)),
                                         ),
                                       ),
                                       DataCell(
                                         _numericCell(
                                           Text(
                                               '${s.shortfallShiftsCount} shift(s)',
-                                              style: const TextStyle(
-                                                  color: AppColors.slate)),
+                                              style: TextStyle(
+                                                  color:
+                                                      scheme.onSurfaceVariant)),
                                         ),
                                       ),
                                       DataCell(StatusChip(
@@ -984,71 +1317,9 @@ class _AttendantSalaryLedgerScreenState
   }
 
   Widget _buildRestrictedAccess() {
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          tooltip: 'Back',
-          onPressed: widget.onBack,
-        ),
-        title: const Text('Attendant Salary & Payroll Deductions',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-      ),
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.lock_outline, size: 56, color: AppColors.muted),
-            const SizedBox(height: 16),
-            const Text(
-              'Restricted — director access required',
-              style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.ink),
-            ),
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: widget.onBack,
-              icon: const Icon(Icons.arrow_back, size: 18),
-              label: const Text('Back'),
-              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildKpiCard(String label, String value, double width,
-      {bool isGreen = false, bool isRed = false, bool isBlue = false}) {
-    return SizedBox(
-      width: width,
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label,
-                  style: const TextStyle(fontSize: 12, color: AppColors.muted)),
-              const SizedBox(height: 6),
-              Text(
-                value,
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: isGreen
-                      ? AppColors.ok
-                      : (isRed
-                          ? AppColors.bad
-                          : (isBlue ? AppColors.bank : AppColors.ink)),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+    return RestrictedAccessView(
+      title: 'Pay and shift differences',
+      onBack: widget.onBack,
     );
   }
 }

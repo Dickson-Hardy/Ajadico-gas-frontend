@@ -1,3 +1,7 @@
+import '../../core/widgets/workspace_app_bar.dart';
+import '../../core/widgets/operational_layout.dart';
+import '../../core/widgets/operational_form_scaffold.dart';
+import '../../core/offline/offline_sync_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -7,7 +11,10 @@ import '../../core/navigation/shell_back_guard.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/evidence_photo_picker.dart';
 import '../../core/widgets/forecourt_sync_bar.dart';
+import '../../core/widgets/status_chip.dart';
 import '../../state/station_app_state.dart';
+import '../../core/widgets/discard_changes_dialog.dart';
+import '../../core/theme/app_spacing.dart';
 
 class RemittanceScreen extends StatefulWidget {
   final VoidCallback onBack;
@@ -26,6 +33,8 @@ class RemittanceScreen extends StatefulWidget {
 class _RemittanceScreenState extends State<RemittanceScreen>
     with UnsavedWorkAware {
   final state = StationAppState.instance;
+  bool _evidenceCommitted = false;
+  final _evidenceOwner = OfflineSyncService.instance.captureOwner;
 
   final TextEditingController _finalCashController = TextEditingController();
   final TextEditingController _posCardController = TextEditingController();
@@ -44,9 +53,14 @@ class _RemittanceScreenState extends State<RemittanceScreen>
       double.tryParse(_finalCashController.text.replaceAll(',', '')) ?? 0.0;
   double get _totalCash => _acknowledgedDrops + _finalCash;
 
+  double get _grossSales => state.currentForecourtSalesValue;
+  double get _approvedExclusions =>
+      state.currentShiftAdjustments.approvedFuelValue;
+  double get _approvedExpenses =>
+      state.currentShiftAdjustments.approvedExpenses;
+
   double get _expectedSalesValue {
-    return state.currentForecourtSalesValue -
-        state.currentShiftAdjustments.approvedFuelValue;
+    return _grossSales - _approvedExclusions;
   }
 
   double get _posCard =>
@@ -56,13 +70,28 @@ class _RemittanceScreenState extends State<RemittanceScreen>
   double get _bankTransfer =>
       double.tryParse(_bankTransferController.text.replaceAll(',', '')) ?? 0.0;
 
-  double get _moneyDeclared =>
-      _totalCash + _posCard + _posTransfer + _bankTransfer;
-  double get _variance =>
-      (_moneyDeclared +
-          _creditSales +
-          state.currentShiftAdjustments.approvedExpenses) -
-      _expectedSalesValue;
+  double get _electronicPayments => _posCard + _posTransfer + _bankTransfer;
+  double get _totalAccountedValue =>
+      _totalCash + _electronicPayments + _creditSales + _approvedExpenses;
+
+  double get _moneyDeclared => _totalCash + _electronicPayments;
+  double get _variance => _totalAccountedValue - _expectedSalesValue;
+
+  /// Balanced within ₦1 tolerance so rounding residue does not read as a shortfall.
+  double get _varianceAbs => _variance.abs();
+  bool get _varianceBalanced => _varianceAbs < 1.0;
+
+  /// Advance blockers surfaced before the attendant fills the whole form.
+  String? get _gateMessage {
+    if (state.currentShiftAdjustments.hasPending) {
+      return 'Some expenses or non-sale fuel entries still need supervisor approval before final handover.';
+    }
+    if (!state.closingReadingsSubmitted ||
+        state.totalAttendantPendingDrops() > 0) {
+      return 'Save closing readings and have the cashier confirm earlier cash submissions before final handover.';
+    }
+    return null;
+  }
 
   /// Non-cash channels must be backed by photographed merchant slips (§4.3).
   bool get _needsEvidence =>
@@ -80,18 +109,24 @@ class _RemittanceScreenState extends State<RemittanceScreen>
     if (cardLogged > 0) _posCardController.text = cardLogged.toStringAsFixed(0);
 
     final transferLogged = state.totalAttendantPosTransfer();
-    if (transferLogged > 0)
+    if (transferLogged > 0) {
       _posTransferController.text = transferLogged.toStringAsFixed(0);
+    }
 
     final bankLogged = state.totalAttendantBankTransfer();
-    if (bankLogged > 0)
+    if (bankLogged > 0) {
       _bankTransferController.text = bankLogged.toStringAsFixed(0);
+    }
 
     ShellBackGuard.register(this);
   }
 
   @override
   void dispose() {
+    if (!_evidenceCommitted) {
+      CameraCompressionService.instance
+          .discardDraftEvidence(_evidencePhotos, _evidenceOwner);
+    }
     ShellBackGuard.unregister(this);
     _finalCashController.dispose();
     _posCardController.dispose();
@@ -100,51 +135,26 @@ class _RemittanceScreenState extends State<RemittanceScreen>
     super.dispose();
   }
 
-  void _handleBack() {
+  Future<void> _handleBack() async {
     if (!hasUnsavedWork) {
       widget.onBack();
       return;
     }
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Discard unsaved changes?'),
-        content: const Text(
+    final discard = await confirmDiscardChanges(
+      context,
+      title: 'Discard unsaved changes?',
+      message:
           'This declaration has entries that have not been submitted. Leaving now discards them.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Keep Editing'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              widget.onBack();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.bad,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Discard'),
-          ),
-        ],
-      ),
+      minimumButtonHeight: 44,
     );
+    if (discard && mounted) widget.onBack();
   }
 
   void _submit() {
-    if (state.currentShiftAdjustments.hasPending) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text(
-              'Wait for expense and non-sale fuel approval before final handover.')));
-      return;
-    }
-    if (!state.closingReadingsSubmitted ||
-        state.totalAttendantPendingDrops() > 0) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text(
-              'Save closing readings and have the cashier confirm earlier submissions first.')));
+    final gate = _gateMessage;
+    if (gate != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(backgroundColor: AppColors.warn, content: Text(gate)));
       return;
     }
     setState(() {
@@ -179,19 +189,19 @@ class _RemittanceScreenState extends State<RemittanceScreen>
         const SnackBar(
           backgroundColor: AppColors.ok,
           behavior: SnackBarBehavior.floating,
-          content: const Text(
+          content: Text(
               'Remittance saved and queued locally for cashier verification.'),
         ),
       );
 
+      _evidenceCommitted = true;
       widget.onSubmitSuccess();
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           backgroundColor: AppColors.bad,
           behavior: SnackBarBehavior.floating,
-          content:
-              const Text('Could not submit the remittance. Please try again.'),
+          content: Text('Could not submit the remittance. Please try again.'),
         ),
       );
     } finally {
@@ -199,10 +209,78 @@ class _RemittanceScreenState extends State<RemittanceScreen>
     }
   }
 
+  Widget _buildReceiptRow(String label, String value,
+      {bool isBold = false,
+      bool isMuted = false,
+      Color? valueColor,
+      String? prefix}) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                if (prefix != null) ...[
+                  Text(
+                    prefix,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: isBold ? 14 : 13,
+                      fontWeight: isBold ? FontWeight.bold : FontWeight.w500,
+                      color:
+                          isMuted ? colors.onSurfaceVariant : colors.onSurface,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.xs),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: isBold ? 14 : 13,
+              fontWeight: isBold ? FontWeight.bold : FontWeight.w600,
+              color: valueColor ??
+                  (isMuted ? colors.onSurfaceVariant : colors.onSurface),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    return OperationalFormScaffold(
+      stationName: state.currentStationName,
+      taskTitle: 'Shift handover',
+      guidance: const [
+        'Check your closing readings and any pending approvals.',
+        'Enter cash, card payments, transfers and credit in their separate sections.',
+        'Review the difference and evidence before handing over your shift.'
+      ],
+      appBar: WorkspaceAppBar(
+        context: context,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           tooltip: 'Back',
@@ -211,16 +289,13 @@ class _RemittanceScreenState extends State<RemittanceScreen>
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Final Shift Handover',
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const Text('Shift handover',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             Text(
               '${state.currentUser.displayName} · ${DateFormat('EEE dd MMM · h:mm a').format(DateTime.now())}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant),
+              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
             ),
           ],
         ),
@@ -240,81 +315,339 @@ class _RemittanceScreenState extends State<RemittanceScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Declare Sales Collections',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          color: Theme.of(context).colorScheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Declare 4 payment channels: Cash, POS card, POS Transfer, and Bank Transfer. Photograph physical merchant slips for every non-cash channel.',
-                        style: TextStyle(
-                            fontSize: 13,
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant),
-                      ),
-                      const SizedBox(height: 16),
+                      const OperationalPageHeader(
+                          eyebrow: 'YOUR SHIFT',
+                          title: 'Complete your shift handover',
+                          description:
+                              'Record the payments collected during your shift. Check each payment type and the final difference before submitting.'),
 
-                      // Expected Sales Value Header
+                      // Advance-blocker banner (visible before filling the form)
+                      if (_gateMessage != null)
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 16),
+                          padding: const EdgeInsets.all(AppSpacing.sm),
+                          decoration: BoxDecoration(
+                            color: colors.brightness == Brightness.dark
+                                ? AppColors.darkWarnSurface
+                                : AppColors.warnSurface,
+                            borderRadius: AppRadii.cardRadius,
+                            border: Border.all(
+                              color: colors.brightness == Brightness.dark
+                                  ? AppColors.darkWarnInk
+                                  : AppColors.warnInk.withValues(alpha: 0.3),
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.lock_clock_outlined,
+                                  size: 18,
+                                  color: colors.brightness == Brightness.dark
+                                      ? AppColors.darkWarnInk
+                                      : AppColors.warnInk),
+                              const SizedBox(width: AppSpacing.xs),
+                              Expanded(
+                                child: Text(
+                                  _gateMessage!,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.brightness == Brightness.dark
+                                        ? AppColors.darkWarnInk
+                                        : AppColors.warnInk,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+
+                      // RECEIPT-STYLE RECONCILIATION REVIEW (REQ-004, TASK-007)
                       Card(
                         elevation: 1,
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
                         child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          padding: const EdgeInsets.all(18),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Target Expected Sales',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                          fontSize: 13,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .onSurfaceVariant,
-                                          fontWeight: FontWeight.w600),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.receipt_long_outlined,
+                                            size: 20),
+                                        const SizedBox(width: AppSpacing.xs),
+                                        Flexible(
+                                          child: Text(
+                                            'Check your totals',
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.bold,
+                                              color: colors.onSurface,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                    Text(
-                                      'Metered value less approved non-sale fuel',
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                          fontSize: 12,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .onSurfaceVariant),
-                                    ),
-                                  ],
+                                  ),
+                                  const SizedBox(width: AppSpacing.xs),
+                                  StatusChip(
+                                    label: _varianceBalanced
+                                        ? 'Balanced'
+                                        : (_variance < 0
+                                            ? 'Shortfall'
+                                            : 'Surplus'),
+                                    type: _varianceBalanced
+                                        ? ChipType.ok
+                                        : (_variance < 0
+                                            ? ChipType.bad
+                                            : ChipType.warn),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              const Divider(height: 1),
+                              const SizedBox(height: 10),
+
+                              // 1. Gross sales
+                              _buildReceiptRow(
+                                '1. Gross metered sales',
+                                CurrencyFormatter.formatNaira(_grossSales),
+                              ),
+
+                              // 2. Approved exclusions
+                              _buildReceiptRow(
+                                '2. Approved non-sale fuel (exclusions)',
+                                '- ${CurrencyFormatter.formatNaira(_approvedExclusions)}',
+                                isMuted: true,
+                              ),
+
+                              // Expected collectible sales subtotal
+                              Container(
+                                margin: const EdgeInsets.symmetric(vertical: 4),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: colors.surfaceContainerHighest,
+                                  borderRadius: AppRadii.badgeRadius,
+                                ),
+                                child: _buildReceiptRow(
+                                  '= Expected Collectible Sales',
+                                  CurrencyFormatter.formatNaira(
+                                      _expectedSalesValue),
+                                  isBold: true,
                                 ),
                               ),
-                              const SizedBox(width: 12),
-                              Text(
+                              const SizedBox(height: 6),
+
+                              // 3. Prior cash drops
+                              _buildReceiptRow(
+                                '3. Prior cash drops (acknowledged)',
                                 CurrencyFormatter.formatNaira(
-                                    _expectedSalesValue),
-                                style: TextStyle(
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.w900,
-                                  color:
-                                      Theme.of(context).colorScheme.onSurface,
+                                    _acknowledgedDrops),
+                              ),
+
+                              // 4. Final cash handover
+                              _buildReceiptRow(
+                                '4. Final cash handover (this submission)',
+                                CurrencyFormatter.formatNaira(_finalCash),
+                                valueColor: AppColors.primary,
+                                isBold: true,
+                              ),
+
+                              // 5. Electronic payments
+                              _buildReceiptRow(
+                                '5. Electronic payments (POS & transfers)',
+                                CurrencyFormatter.formatNaira(
+                                    _electronicPayments),
+                              ),
+
+                              // 6. Credit sales & approved expenses
+                              _buildReceiptRow(
+                                '6. Credit sales on signed requisitions',
+                                CurrencyFormatter.formatNaira(_creditSales),
+                              ),
+                              _buildReceiptRow(
+                                '   Approved pump expenses',
+                                CurrencyFormatter.formatNaira(
+                                    _approvedExpenses),
+                                isMuted: true,
+                              ),
+
+                              const SizedBox(height: 6),
+                              Divider(color: colors.outlineVariant),
+                              const SizedBox(height: 4),
+
+                              // 7. Total Accounted Value
+                              _buildReceiptRow(
+                                '7. Total Accounted Value',
+                                CurrencyFormatter.formatNaira(
+                                    _totalAccountedValue),
+                                isBold: true,
+                              ),
+
+                              // 8. Variance
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 8),
+                                child: LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final labelColumn = Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '8. Handover Variance',
+                                          style: TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.bold,
+                                            color: colors.onSurface,
+                                          ),
+                                        ),
+                                        Text(
+                                          _variance < 0 && !_varianceBalanced
+                                              ? 'A shortage needs review before any pay deduction'
+                                              : (_varianceBalanced
+                                                  ? 'Shift collections balanced'
+                                                  : 'Surplus recorded for review'),
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: _variance < 0 &&
+                                                    !_varianceBalanced
+                                                ? (colors.brightness ==
+                                                        Brightness.dark
+                                                    ? AppColors.darkBadInk
+                                                    : AppColors.bad)
+                                                : (_varianceBalanced
+                                                    ? (colors.brightness ==
+                                                            Brightness.dark
+                                                        ? AppColors.darkOkInk
+                                                        : AppColors.ok)
+                                                    : (colors.brightness ==
+                                                            Brightness.dark
+                                                        ? AppColors.darkWarnInk
+                                                        : AppColors.warnInk)),
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                    final varianceValue = Text(
+                                      CurrencyFormatter.formatVariance(
+                                          _variance),
+                                      style: TextStyle(
+                                        fontSize: 22,
+                                        fontWeight: FontWeight.w900,
+                                        color:
+                                            _variance < 0 && !_varianceBalanced
+                                                ? (colors.brightness ==
+                                                        Brightness.dark
+                                                    ? AppColors.darkBadInk
+                                                    : AppColors.bad)
+                                                : (_varianceBalanced
+                                                    ? colors.onSurface
+                                                    : (colors.brightness ==
+                                                            Brightness.dark
+                                                        ? AppColors.darkOkInk
+                                                        : AppColors.ok)),
+                                      ),
+                                    );
+                                    if (constraints.maxWidth < 300) {
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          labelColumn,
+                                          const SizedBox(height: AppSpacing.xs),
+                                          FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            alignment: Alignment.centerLeft,
+                                            child: varianceValue,
+                                          ),
+                                        ],
+                                      );
+                                    }
+                                    return Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(child: labelColumn),
+                                        const SizedBox(width: AppSpacing.xs),
+                                        Flexible(
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            alignment: Alignment.centerRight,
+                                            child: varianceValue,
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
                                 ),
+                              ),
+
+                              const Divider(height: 1),
+                              const SizedBox(height: AppSpacing.xs),
+
+                              // 9. Evidence completeness
+                              Row(
+                                children: [
+                                  Icon(
+                                    _needsEvidence
+                                        ? (_evidenceAttached
+                                            ? Icons.check_circle_outline
+                                            : Icons.warning_amber_rounded)
+                                        : Icons.info_outline,
+                                    size: 16,
+                                    color: _needsEvidence
+                                        ? (_evidenceAttached
+                                            ? (colors.brightness ==
+                                                    Brightness.dark
+                                                ? AppColors.darkOkInk
+                                                : AppColors.ok)
+                                            : (colors.brightness ==
+                                                    Brightness.dark
+                                                ? AppColors.darkWarnInk
+                                                : AppColors.warnInk))
+                                        : colors.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      '9. Evidence: ${_needsEvidence ? (_evidenceAttached ? "Complete (${_evidencePhotos.length} photo(s) attached)" : "Merchant slip photos required") : "No merchant slip required"}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: _needsEvidence
+                                            ? (_evidenceAttached
+                                                ? (colors.brightness ==
+                                                        Brightness.dark
+                                                    ? AppColors.darkOkInk
+                                                    : AppColors.ok)
+                                                : (colors.brightness ==
+                                                        Brightness.dark
+                                                    ? AppColors.darkWarnInk
+                                                    : AppColors.warnInk))
+                                            : colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
                         ),
                       ),
 
-                      const SizedBox(height: 14),
+                      const SizedBox(height: AppSpacing.md),
 
-                      // Payment Declaration Card
+                      // Payment Entry Inputs Card
                       Card(
                         elevation: 1,
                         shape: RoundedRectangleBorder(
@@ -325,278 +658,165 @@ class _RemittanceScreenState extends State<RemittanceScreen>
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Payment Declaration Channels',
+                                'Handover Entries',
                                 style: TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.bold,
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurface),
+                                    color: colors.onSurface),
                               ),
                               if (_declarationError != null) ...[
                                 const SizedBox(height: 6),
                                 Text(
                                   _declarationError!,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                       fontSize: 13,
                                       fontWeight: FontWeight.w600,
-                                      color: AppColors.bad),
+                                      color:
+                                          colors.brightness == Brightness.dark
+                                              ? AppColors.darkBadInk
+                                              : AppColors.bad),
                                 ),
                               ],
                               const SizedBox(height: 14),
+
                               // 1. Physical Sales Cash Section
                               Container(
                                 padding: const EdgeInsets.all(14),
                                 decoration: BoxDecoration(
-                                  color: AppColors.ok.withValues(alpha: 0.04),
-                                  borderRadius: BorderRadius.circular(10),
+                                  color: colors.surfaceContainerLow,
+                                  borderRadius: AppRadii.dialogRadius,
                                   border: Border.all(
-                                      color:
-                                          AppColors.ok.withValues(alpha: 0.2)),
+                                    color: colors.outlineVariant,
+                                  ),
                                 ),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.spaceBetween,
                                       children: [
+                                        Icon(Icons.payments_outlined,
+                                            size: 20, color: AppColors.primary),
+                                        const SizedBox(width: AppSpacing.xs),
                                         Expanded(
-                                          child: Text(
-                                            '1. Physical Sales Cash',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                                fontSize: 14,
-                                                fontWeight: FontWeight.bold,
-                                                color: Theme.of(context)
-                                                    .colorScheme
-                                                    .onSurface),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          'Total: ${CurrencyFormatter.formatNaira(_totalCash)}',
-                                          style: const TextStyle(
-                                              fontSize: 14,
-                                              fontWeight: FontWeight.bold,
-                                              color: AppColors.ok),
+                                          child: Text('Physical Cash Handover',
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                  fontSize: 15,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: colors.onSurface)),
                                         ),
                                       ],
                                     ),
-                                    if (_acknowledgedDrops > 0) ...[
-                                      const SizedBox(height: 8),
-                                      Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceBetween,
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              '✓ Acknowledged Intra-Shift Drops:',
-                                              maxLines: 1,
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      'Type only the remaining cash in your pouch. Prior acknowledged cash drops (${CurrencyFormatter.formatNaira(_acknowledgedDrops)}) are added automatically.',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          color: colors.onSurfaceVariant),
+                                    ),
+                                    const SizedBox(height: AppSpacing.sm),
+                                    _buildInputField(
+                                      'Final Handover Cash (₦) *',
+                                      _finalCashController,
+                                      hint: '0',
+                                    ),
+                                  ],
+                                ),
+                              ),
+
+                              const SizedBox(height: AppSpacing.md),
+
+                              // 2. Electronic Payment Channels
+                              Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: colors.surfaceContainerLow,
+                                  borderRadius: AppRadii.dialogRadius,
+                                  border: Border.all(
+                                    color: colors.outlineVariant,
+                                  ),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Icon(Icons.point_of_sale_outlined,
+                                            size: 20, color: AppColors.pos),
+                                        const SizedBox(width: AppSpacing.xs),
+                                        Expanded(
+                                          child: Text(
+                                              'Electronic Payment Channels',
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
-                                                  fontSize: 12,
-                                                  color: Theme.of(context)
-                                                      .colorScheme
-                                                      .onSurfaceVariant),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            CurrencyFormatter.formatNaira(
-                                                _acknowledgedDrops),
-                                            style: const TextStyle(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.bold,
-                                                color: AppColors.primary),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 8),
-                                    ],
-                                    const SizedBox(height: 4),
+                                                  fontSize: 15,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: colors.onSurface)),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      'Enter total successful non-cash collections. Physical receipts must be photographed below.',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          color: colors.onSurfaceVariant),
+                                    ),
+                                    const SizedBox(height: AppSpacing.sm),
                                     _buildInputField(
-                                      'Final cash handed to cashier',
-                                      _finalCashController,
-                                      hint: 'e.g. 50,000',
+                                      'POS Card Terminal Payments (₦)',
+                                      _posCardController,
+                                      hint: '0',
+                                    ),
+                                    const SizedBox(height: 10),
+                                    _buildInputField(
+                                      'POS Transfer (Dynamic Terminal) (₦)',
+                                      _posTransferController,
+                                      hint: '0',
+                                    ),
+                                    const SizedBox(height: 10),
+                                    _buildInputField(
+                                      'Direct Station Bank Transfer (₦)',
+                                      _bankTransferController,
+                                      hint: '0',
                                     ),
                                   ],
                                 ),
                               ),
-                              const SizedBox(height: 12),
-                              _buildInputField(
-                                '2. POS Card Payments (Terminal merchant slips)',
-                                _posCardController,
-                                subtitle: state.totalAttendantPosCard() > 0
-                                    ? 'Pre-filled from in-shift POS slips'
-                                    : null,
-                              ),
-                              const SizedBox(height: 12),
-                              _buildInputField(
-                                '3. Customer Transfer to Station POS Terminal Account',
-                                _posTransferController,
-                                subtitle: state.totalAttendantPosTransfer() > 0
-                                    ? 'Pre-filled from in-shift POS slips'
-                                    : null,
-                              ),
-                              const SizedBox(height: 12),
-                              _buildInputField(
-                                '4. Direct Transfer to Company Bank Account',
-                                _bankTransferController,
-                                subtitle: state.totalAttendantBankTransfer() > 0
-                                    ? 'Pre-filled from in-shift bank transfers'
-                                    : null,
-                              ),
-                              const SizedBox(height: 20),
 
-                              // High-Efficiency Evidence Photo Picker Pipeline (Phase 3)
+                              const SizedBox(height: AppSpacing.md),
+
+                              // Evidence photo attachment
                               EvidencePhotoPicker(
-                                title: 'POS Slips & Transfer Evidence',
-                                photoType: 'pos_slip',
-                                stationName: state.currentStationName,
-                                staffName: state.currentUser.displayName,
+                                title: 'Merchant Slips & Transfer Receipts',
+                                subtitle:
+                                    'Required when POS Card, POS Transfer, or Bank Transfer amounts are declared.',
                                 bucketName: 'remittance-evidence',
-                                onPhotosChanged: (photos) {
-                                  setState(() {
-                                    _evidencePhotos = photos;
-                                    _evidenceError = null;
-                                  });
-                                },
+                                initialPhotos: _evidencePhotos,
+                                onPhotosChanged: (photos) => setState(() {
+                                  _evidencePhotos = photos;
+                                  _dirty = true;
+                                  _evidenceError = null;
+                                }),
                               ),
                               if (_evidenceError != null) ...[
-                                const SizedBox(height: 8),
+                                const SizedBox(height: AppSpacing.xs),
                                 Text(
                                   _evidenceError!,
-                                  style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: AppColors.bad),
-                                ),
-                              ],
-                              if (_needsEvidence &&
-                                  !_evidenceAttached &&
-                                  _evidenceError == null) ...[
-                                const SizedBox(height: 8),
-                                const Text(
-                                  'At least one slip photo is required while a non-cash amount is declared — submit stays disabled until it is attached.',
-                                  style: const TextStyle(
-                                      fontSize: 12, color: AppColors.warnInk),
-                                ),
-                              ],
-                              if (_needsEvidence && _evidenceAttached) ...[
-                                const SizedBox(height: 6),
-                                const Text(
-                                  'Evidence photo requirement satisfied.',
-                                  style: const TextStyle(
-                                      fontSize: 12, color: AppColors.okInk),
+                                  style: TextStyle(
+                                    color: colors.brightness == Brightness.dark
+                                        ? AppColors.darkBadInk
+                                        : AppColors.bad,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ],
                             ],
                           ),
                         ),
                       ),
-
-                      const SizedBox(height: 14),
-
-                      // Reconciliation Calculation Card
-                      Card(
-                        elevation: 1,
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
-                        child: Padding(
-                          padding: const EdgeInsets.all(18),
-                          child: Column(
-                            children: [
-                              _buildSummaryRow(
-                                  'Credit Sales on signed requisitions',
-                                  CurrencyFormatter.formatNaira(_creditSales)),
-                              _buildSummaryRow(
-                                  'Approved pump expenses',
-                                  CurrencyFormatter.formatNaira(state
-                                      .currentShiftAdjustments
-                                      .approvedExpenses)),
-                              _buildSummaryRow(
-                                  'Approved non-sale fuel value',
-                                  CurrencyFormatter.formatNaira(state
-                                      .currentShiftAdjustments
-                                      .approvedFuelValue)),
-                              Divider(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .outlineVariant),
-                              _buildSummaryRow(
-                                  'Total Money Declared (Cash + POS + Bank)',
-                                  CurrencyFormatter.formatNaira(
-                                      _moneyDeclared)),
-                              Divider(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .outlineVariant),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 8),
-                                child: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text('Attendant Difference',
-                                              style: TextStyle(
-                                                  fontSize: 16,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: Theme.of(context)
-                                                      .colorScheme
-                                                      .onSurface)),
-                                          Text(
-                                            _variance < 0
-                                                ? 'Shortfall will feed salary deduction register'
-                                                : (_variance > 0
-                                                    ? 'Excess recorded for management review'
-                                                    : 'Balanced shift account'),
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w600,
-                                              color: _variance < 0
-                                                  ? AppColors.bad
-                                                  : (_variance > 0
-                                                      ? AppColors.warn
-                                                      : AppColors.ok),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Text(
-                                      CurrencyFormatter.formatVariance(
-                                          _variance),
-                                      style: TextStyle(
-                                        fontSize: 24,
-                                        fontWeight: FontWeight.w900,
-                                        color: _variance < 0
-                                            ? AppColors.bad
-                                            : (_variance > 0
-                                                ? AppColors.ok
-                                                : Theme.of(context)
-                                                    .colorScheme
-                                                    .onSurface),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: AppSpacing.xl),
                     ],
                   ),
                 ),
@@ -608,58 +828,74 @@ class _RemittanceScreenState extends State<RemittanceScreen>
       bottomNavigationBar: Container(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          border: Border(
-              top: BorderSide(
-                  color: Theme.of(context).colorScheme.outlineVariant)),
+          color: colors.surface,
+          border: Border(top: BorderSide(color: colors.outlineVariant)),
         ),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Expanded(
-              flex: 2,
-              child: ElevatedButton.icon(
-                icon: _isSubmitting
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: const CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.white),
-                      )
-                    : const Icon(Icons.send_rounded,
-                        color: Colors.white, size: 18),
-                onPressed:
-                    (_isSubmitting || (_needsEvidence && !_evidenceAttached))
+            if (!_isSubmitting && _needsEvidence && !_evidenceAttached)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8, top: 2),
+                child: Text(
+                  'Attach merchant slip photos to enable submission.',
+                  textAlign: TextAlign.center,
+                  style:
+                      TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+                ),
+              ),
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: ElevatedButton.icon(
+                    icon: _isSubmitting
+                        ? SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: colors.onPrimary),
+                          )
+                        : Icon(Icons.send_rounded,
+                            color: colors.onPrimary, size: 18),
+                    onPressed: (_isSubmitting ||
+                            (_needsEvidence && !_evidenceAttached))
                         ? null
                         : _submit,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: colors.onPrimary,
+                      disabledForegroundColor:
+                          colors.onPrimary.withValues(alpha: 0.55),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: AppRadii.dialogRadius),
+                    ),
+                    label: Text(
+                      _isSubmitting
+                          ? 'Submitting handover...'
+                          : 'Submit shift handover',
+                      style: TextStyle(
+                          fontWeight: FontWeight.bold, color: colors.onPrimary),
+                    ),
+                  ),
                 ),
-                label: Text(
-                  _isSubmitting
-                      ? 'Submitting Remittance...'
-                      : 'Submit Shift Remittance',
-                  style: const TextStyle(
-                      fontWeight: FontWeight.bold, color: Colors.white),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _handleBack,
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: AppRadii.dialogRadius),
+                    ),
+                    child: Text('Back to shift',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: colors.onSurface)),
+                  ),
                 ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: OutlinedButton(
-                onPressed: _handleBack,
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10)),
-                ),
-                child: Text('Back to Home',
-                    style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: Theme.of(context).colorScheme.onSurface)),
-              ),
+              ],
             ),
           ],
         ),
@@ -687,7 +923,7 @@ class _RemittanceScreenState extends State<RemittanceScreen>
               ),
             ),
             if (subtitle != null) ...[
-              const SizedBox(width: 8),
+              const SizedBox(width: AppSpacing.xs),
               Flexible(
                 child: Text(
                   subtitle,
@@ -710,16 +946,16 @@ class _RemittanceScreenState extends State<RemittanceScreen>
             FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))
           ],
           decoration: InputDecoration(
-            prefixText: '₦ ',
+            prefixText: CurrencyFormatter.nairaSymbol,
             hintText: hint,
             filled: true,
             fillColor: Theme.of(context).colorScheme.surfaceContainerLow,
             border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: AppRadii.cardRadius,
                 borderSide: BorderSide(
                     color: Theme.of(context).colorScheme.outlineVariant)),
             enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: AppRadii.cardRadius,
                 borderSide: BorderSide(
                     color: Theme.of(context).colorScheme.outlineVariant)),
             contentPadding:
@@ -731,34 +967,6 @@ class _RemittanceScreenState extends State<RemittanceScreen>
           }),
         ),
       ],
-    );
-  }
-
-  Widget _buildSummaryRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w500),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Text(value,
-              style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                  color: Theme.of(context).colorScheme.onSurface)),
-        ],
-      ),
     );
   }
 }

@@ -7,6 +7,12 @@ import 'package:ajadico_gas/models/nozzle.dart';
 import 'package:ajadico_gas/state/station_app_state.dart';
 
 void main() {
+  // The sync heartbeat is a 15s periodic timer: create the service before the
+  // test body so the widget tree is not left with a pending timer.
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    OfflineSyncService.instance.stopPeriodicCheckForTesting();
+  });
   tearDownAll(() => OfflineSyncService.instance.dispose());
   testWidgets(
       'arbitrary pump names retain ID and cannot report an offline rename',
@@ -33,10 +39,10 @@ void main() {
                     child: const Text('Edit'))))));
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextFormField), 'Diesel Left');
-    await tester.tap(find.text('Save name'));
+    await tester.enterText(find.byType(TextFormField).first, 'Diesel Left');
+    await tester.tap(find.text('Save pump'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Save not confirmed.'), findsOneWidget);
+    expect(find.textContaining('Could not save.'), findsOneWidget);
     expect(point.label, 'Pump1a');
     expect(point.id, '00000000-0000-4000-8000-000000000001');
     await tester.tap(find.text('Cancel'));

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../constants/app_colors.dart';
 import '../theme/app_typography.dart';
+import '../theme/app_spacing.dart';
 
 /// Modern empty-state art view for tables, queues, and search filters.
 class EmptyStateView extends StatelessWidget {
@@ -41,6 +42,36 @@ class EmptyStateView extends StatelessWidget {
   })  : icon = Icons.folder_open_outlined,
         iconColor = AppColors.slate;
 
+  /// Preset for zero exceptions / clean operational queue
+  const EmptyStateView.noExceptions({
+    super.key,
+    this.title = 'No Exceptions Requiring Attention',
+    this.message = 'No shortages, unacknowledged drops, or blocked submissions in this queue.',
+    this.actionLabel,
+    this.onAction,
+  })  : icon = Icons.check_circle_outline,
+        iconColor = AppColors.ok;
+
+  /// Preset for offline waiting state
+  const EmptyStateView.offlinePending({
+    super.key,
+    this.title = 'Records Saved Locally',
+    this.message = 'Transactions are stored safely on this tablet and will synchronize once online.',
+    this.actionLabel,
+    this.onAction,
+  })  : icon = Icons.cloud_queue_outlined,
+        iconColor = AppColors.warn;
+
+  /// Preset for pending cashier/manager review
+  const EmptyStateView.pendingReview({
+    super.key,
+    this.title = 'Awaiting Review',
+    this.message = 'Records have been handed over and are waiting for cashier or supervisor verification.',
+    this.actionLabel,
+    this.onAction,
+  })  : icon = Icons.hourglass_empty_outlined,
+        iconColor = AppColors.bank;
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -77,7 +108,7 @@ class EmptyStateView extends StatelessWidget {
               ),
             ),
 
-            const SizedBox(height: 20),
+            const SizedBox(height: AppSpacing.lg),
 
             Text(
               title,
@@ -103,7 +134,7 @@ class EmptyStateView extends StatelessWidget {
             ),
 
             if (actionLabel != null && onAction != null) ...[
-              const SizedBox(height: 20),
+              const SizedBox(height: AppSpacing.lg),
               ElevatedButton.icon(
                 onPressed: onAction,
                 icon: const Icon(Icons.add, size: 18),
@@ -111,7 +142,7 @@ class EmptyStateView extends StatelessWidget {
                 style: ElevatedButton.styleFrom(
                   minimumSize: const Size(0, 44),
                   padding: const EdgeInsets.symmetric(horizontal: 20),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  shape: RoundedRectangleBorder(borderRadius: AppRadii.cardRadius),
                 ),
               ),
             ],

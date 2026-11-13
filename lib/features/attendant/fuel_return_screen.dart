@@ -1,3 +1,7 @@
+import '../../core/widgets/workspace_app_bar.dart';
+import '../../core/widgets/operational_layout.dart';
+import '../../core/widgets/operational_form_scaffold.dart';
+import '../../core/offline/offline_sync_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/constants/app_colors.dart';
@@ -8,11 +12,14 @@ import '../../core/widgets/evidence_photo_picker.dart';
 import '../../core/widgets/forecourt_sync_bar.dart';
 import '../../state/station_app_state.dart';
 import '../../models/shift_adjustment.dart';
+import '../../models/nozzle.dart';
+import '../../core/widgets/discard_changes_dialog.dart';
+import '../../core/theme/app_spacing.dart';
 
 enum NonSaleType { calibrationTest, generatorFuel, companyVehicle }
 
 const Map<NonSaleType, String> _nonSaleLabels = {
-  NonSaleType.calibrationTest: 'Pump Calibration / Meter Test Return',
+  NonSaleType.calibrationTest: 'Pump test / fuel return',
   NonSaleType.generatorFuel: 'Station Generator Fuel (AGO Diesel)',
   NonSaleType.companyVehicle: 'Company Operational Vehicle',
 };
@@ -34,6 +41,8 @@ class FuelReturnScreen extends StatefulWidget {
 class _FuelReturnScreenState extends State<FuelReturnScreen>
     with UnsavedWorkAware {
   final state = StationAppState.instance;
+  bool _evidenceCommitted = false;
+  final _evidenceOwner = OfflineSyncService.instance.captureOwner;
   NonSaleType _selectedType = NonSaleType.calibrationTest;
   int? _selectedNozzleNumber;
   final TextEditingController _litresController = TextEditingController();
@@ -61,43 +70,46 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
 
   @override
   void dispose() {
+    if (!_evidenceCommitted) {
+      CameraCompressionService.instance
+          .discardDraftEvidence(_evidencePhotos, _evidenceOwner);
+    }
     ShellBackGuard.unregister(this);
     _litresController.dispose();
     _reasonController.dispose();
     super.dispose();
   }
 
-  void _handleBack() {
+  Future<void> _handleBack() async {
     if (!hasUnsavedWork) {
       widget.onBack();
       return;
     }
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Discard unsaved changes?'),
-        content: const Text(
+    final discard = await confirmDiscardChanges(
+      context,
+      title: 'Discard unsaved changes?',
+      message:
           'This fuel return has entries that have not been recorded. Leaving now discards them.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Keep Editing'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              widget.onBack();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.bad,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Discard'),
-          ),
-        ],
-      ),
     );
+    if (discard && mounted) widget.onBack();
+  }
+
+  void _selectType(NonSaleType type) {
+    if (_selectedType == type) return;
+    setState(() {
+      _selectedType = type;
+      _dirty = true;
+      // Auto-select AGO nozzle if generator fuel selected and available
+      if (type == NonSaleType.generatorFuel) {
+        final agoNozzle = state.nozzles.cast<NozzleItem?>().firstWhere(
+              (n) => n?.productName.toUpperCase() == 'AGO',
+              orElse: () => null,
+            );
+        if (agoNozzle != null) {
+          _selectedNozzleNumber = agoNozzle.nozzleNumber;
+        }
+      }
+    });
   }
 
   bool _validate() {
@@ -161,14 +173,14 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
           ),
         ),
       );
+      _evidenceCommitted = true;
       widget.onSuccess();
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           backgroundColor: AppColors.bad,
           behavior: SnackBarBehavior.floating,
-          content:
-              const Text('Could not record the fuel return. Please try again.'),
+          content: Text('Could not record the fuel return. Please try again.'),
         ),
       );
     } finally {
@@ -176,12 +188,99 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
     }
   }
 
+  Widget _buildPathCard({
+    required NonSaleType type,
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color color,
+  }) {
+    final isSelected = _selectedType == type;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+
+    return InkWell(
+      onTap: () => _selectType(type),
+      borderRadius: AppRadii.cardRadius,
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? color.withValues(alpha: dark ? 0.2 : 0.08)
+              : colors.surfaceContainerLow,
+          borderRadius: AppRadii.cardRadius,
+          border: Border.all(
+            color: isSelected ? color : colors.outlineVariant,
+            width: isSelected ? 2 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(AppSpacing.xs),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.15),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: color, size: 20),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: colors.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Radio<NonSaleType>(
+              value: type,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final hasNozzles = state.nozzles.isNotEmpty;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final selectedNozzle = state.nozzles.cast<NozzleItem?>().firstWhere(
+          (n) => n?.nozzleNumber == _selectedNozzleNumber,
+          orElse: () => hasNozzles ? state.nozzles.first : null,
+        );
+    final isPmsForGenerator = _selectedType == NonSaleType.generatorFuel &&
+        selectedNozzle != null &&
+        selectedNozzle.productName.toUpperCase() != 'AGO';
 
-    return Scaffold(
-      appBar: AppBar(
+    return OperationalFormScaffold(
+      stationName: state.currentStationName,
+      taskTitle: 'Fuel returns and station use',
+      guidance: const [
+        'Choose the nozzle and explain why the fuel was used.',
+        'Enter the litres and any supporting evidence.',
+        'Only approved entries reduce the sales expected from your shift.'
+      ],
+      appBar: WorkspaceAppBar(
+        context: context,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           tooltip: 'Back',
@@ -191,15 +290,12 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('Fuel Return / Non-Sale',
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             Text(
-              '${state.currentUser.displayName} · Calibration Tests & Generator Diesel',
+              '${state.currentUser.displayName} · Pump tests & company fuel use',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant),
+              style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
             ),
           ],
         ),
@@ -210,60 +306,41 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
               stationName: '${state.currentStationName} · Forecourt'),
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(AppSpacing.lg),
               child: Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 800),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Record pump test or fuel return',
-                        style: TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold,
-                          color: Theme.of(context).colorScheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Record metered non-sale fuel. Only approved entries reduce your expected sales; calibration returns restore book stock, internal use does not.',
-                        style: TextStyle(
-                            fontSize: 15,
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant),
-                      ),
-                      const SizedBox(height: 16),
+                      const OperationalPageHeader(
+                          eyebrow: 'YOUR SHIFT',
+                          title: 'Record fuel returned or used',
+                          description:
+                              'Record fuel used for pump tests or station work. A return to the tank and internal use affect stock differently.'),
                       if (!hasNozzles)
                         Card(
                           child: Padding(
-                            padding: const EdgeInsets.all(24),
+                            padding: const EdgeInsets.all(AppSpacing.xl),
                             child: Center(
                               child: Column(
                                 children: [
                                   Icon(Icons.local_gas_station_outlined,
-                                      size: 48,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant),
-                                  const SizedBox(height: 12),
+                                      size: 48, color: colors.onSurfaceVariant),
+                                  const SizedBox(height: AppSpacing.sm),
                                   Text(
                                     'No active pumps assigned to this shift',
                                     style: TextStyle(
                                         fontWeight: FontWeight.bold,
                                         fontSize: 16,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface),
+                                        color: colors.onSurface),
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
                                     'Please contact your station manager or setup pumps in Admin settings.',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant,
+                                        color: colors.onSurfaceVariant,
                                         fontSize: 14),
                                   ),
                                 ],
@@ -271,65 +348,158 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
                             ),
                           ),
                         )
-                      else
-                        Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('Entry Type',
-                                    style: TextStyle(
-                                        fontSize: 14,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant)),
-                                const SizedBox(height: 6),
-                                DropdownButtonFormField<NonSaleType>(
-                                  initialValue: _selectedType,
-                                  isExpanded: true,
-                                  items: const [
-                                    DropdownMenuItem(
-                                      value: NonSaleType.calibrationTest,
-                                      child: const Text(
-                                        'Pump Calibration / Meter Test Return (Poured back into Tank)',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
+                      else ...[
+                        // Path selection options (TASK-008)
+                        Text(
+                          'Select Non-Sale Category',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: colors.onSurface,
+                          ),
+                        ),
+                        RadioGroup<NonSaleType>(
+                          groupValue: _selectedType,
+                          onChanged: (v) {
+                            if (v != null) _selectType(v);
+                          },
+                          child: Column(
+                            children: [
+                              _buildPathCard(
+                                type: NonSaleType.calibrationTest,
+                                title: 'Pump test / fuel return',
+                                subtitle:
+                                    'Fuel pumped into check measure can and returned to underground tank.',
+                                icon: Icons.replay_circle_filled_outlined,
+                                color: AppColors.ok,
+                              ),
+                              const SizedBox(height: AppSpacing.xs),
+                              _buildPathCard(
+                                type: NonSaleType.generatorFuel,
+                                title: 'Station Generator Fuel (AGO Diesel)',
+                                subtitle:
+                                    'Diesel dispensed into station backup generator tank for site electricity.',
+                                icon: Icons.power_outlined,
+                                color: AppColors.bank,
+                              ),
+                              const SizedBox(height: AppSpacing.xs),
+                              _buildPathCard(
+                                type: NonSaleType.companyVehicle,
+                                title: 'Company Operational Vehicle',
+                                subtitle:
+                                    'Fuel dispensed for station patrol, company tow or administrative vehicle.',
+                                icon: Icons.directions_car_outlined,
+                                color: AppColors.primary,
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        const SizedBox(height: AppSpacing.md),
+
+                        // Visible Accounting Effects Box
+                        Container(
+                          padding: const EdgeInsets.all(AppSpacing.sm),
+                          decoration: BoxDecoration(
+                            color: colors.surfaceContainerLow,
+                            borderRadius: AppRadii.cardRadius,
+                            border: Border.all(color: colors.outlineVariant),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.account_balance_outlined,
+                                  size: 18, color: colors.primary),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Accounting Effect',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: colors.onSurface,
                                       ),
                                     ),
-                                    DropdownMenuItem(
-                                      value: NonSaleType.generatorFuel,
-                                      child: const Text(
-                                        'Station Generator Fuel (AGO Diesel Internal Use)',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    DropdownMenuItem(
-                                      value: NonSaleType.companyVehicle,
-                                      child: const Text(
-                                        'Company Operational Vehicle (Requires approval)',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      switch (_selectedType) {
+                                        NonSaleType.calibrationTest =>
+                                          'Meter reading advances, but fuel returns to tank. Approved entries subtract from your expected sales so your shift balances accurately.',
+                                        NonSaleType.generatorFuel =>
+                                          'Internal station consumption. Excluded from attendant sales reconciliation upon manager approval and booked as branch operating expense.',
+                                        NonSaleType.companyVehicle =>
+                                          'Internal vehicle expense. Excluded from attendant cash collection upon manager approval; vehicle plate required.',
+                                      },
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: colors.onSurfaceVariant,
+                                        height: 1.3,
                                       ),
                                     ),
                                   ],
-                                  onChanged: (v) {
-                                    if (v != null) {
-                                      setState(() {
-                                        _selectedType = v;
-                                        _dirty = true;
-                                      });
-                                    }
-                                  },
                                 ),
-                                const SizedBox(height: 16),
-                                Text('Pump Used',
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        // AGO Guidance Warning when PMS selected for generator
+                        if (isPmsForGenerator) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.all(AppSpacing.sm),
+                            decoration: BoxDecoration(
+                              color: colors.brightness == Brightness.dark
+                                  ? AppColors.darkWarnSurface
+                                  : AppColors.warnSurface,
+                              borderRadius: AppRadii.cardRadius,
+                              border: Border.all(
+                                  color: colors.brightness == Brightness.dark
+                                      ? AppColors.darkWarnInk
+                                      : AppColors.warn.withValues(alpha: 0.3)),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.warning_amber_rounded,
+                                    size: 18,
+                                    color: colors.brightness == Brightness.dark
+                                        ? AppColors.darkWarnInk
+                                        : AppColors.warnInk),
+                                const SizedBox(width: AppSpacing.xs),
+                                Expanded(
+                                  child: Text(
+                                    'AGO Guidance: Station generators run on Diesel (AGO). You have selected a PMS pump. Please ensure this is intended.',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color:
+                                          colors.brightness == Brightness.dark
+                                              ? AppColors.darkWarnInk
+                                              : AppColors.warnInk,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+
+                        const SizedBox(height: AppSpacing.md),
+
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(AppSpacing.md),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('Pump Used *',
                                     style: TextStyle(
                                         fontSize: 14,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant)),
+                                        fontWeight: FontWeight.w600,
+                                        color: colors.onSurface)),
                                 const SizedBox(height: 6),
                                 DropdownButtonFormField<int>(
                                   initialValue: _selectedNozzleNumber,
@@ -353,13 +523,11 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
                                     }
                                   },
                                 ),
-                                const SizedBox(height: 16),
-                                Text('Litres Withdrawn *',
+                                const SizedBox(height: AppSpacing.md),
+                                Text('Litres Dispensed *',
                                     style: TextStyle(
                                         fontSize: 14,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface,
+                                        color: colors.onSurface,
                                         fontWeight: FontWeight.bold)),
                                 const SizedBox(height: 6),
                                 TextField(
@@ -382,31 +550,43 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
                                     _dirty = true;
                                   }),
                                 ),
-                                const SizedBox(height: 16),
-                                Text('Notes / Authorized Reason',
-                                    style: TextStyle(
-                                        fontSize: 14,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant)),
+                                const SizedBox(height: AppSpacing.md),
+                                Text(
+                                  _selectedType == NonSaleType.companyVehicle
+                                      ? 'Vehicle Plate & Authorization Reason *'
+                                      : 'Authorized Purpose & Reference *',
+                                  style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.onSurface),
+                                ),
                                 const SizedBox(height: 6),
                                 TextField(
                                   controller: _reasonController,
                                   decoration: InputDecoration(
-                                      errorText: _reasonError,
-                                      errorMaxLines: 3,
-                                      hintText:
-                                          'e.g. 20L check measure can calibration before shift start'),
+                                    errorText: _reasonError,
+                                    errorMaxLines: 3,
+                                    hintText: _selectedType ==
+                                            NonSaleType.companyVehicle
+                                        ? 'e.g. Plate KJA-482-XA · Station Patrol Ref #04'
+                                        : (_selectedType ==
+                                                NonSaleType.generatorFuel
+                                            ? 'e.g. Generator refuel 50L · Power outage log #12'
+                                            : 'e.g. 20L check measure can calibration before shift start'),
+                                  ),
                                   maxLines: 2,
                                   onChanged: (_) =>
                                       setState(() => _dirty = true),
                                 ),
-                                const SizedBox(height: 16),
+                                const SizedBox(height: AppSpacing.md),
                                 EvidencePhotoPicker(
                                   title: _selectedType ==
                                           NonSaleType.calibrationTest
-                                      ? 'Pour-back evidence'
-                                      : 'Internal fuel use evidence',
+                                      ? 'Pour-back evidence photo'
+                                      : (_selectedType ==
+                                              NonSaleType.generatorFuel
+                                          ? 'Generator tank level / receipt photo'
+                                          : 'Vehicle odometer / fuel tank photo'),
                                   photoType: 'calibration',
                                   stationName: state.currentStationName,
                                   staffName: state.currentUser.displayName,
@@ -425,25 +605,33 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
                                   const SizedBox(height: 6),
                                   Text(
                                     _photoError!,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w600,
-                                        color: AppColors.bad),
+                                        color:
+                                            colors.brightness == Brightness.dark
+                                                ? AppColors.darkBadInk
+                                                : AppColors.bad),
                                   ),
                                 ],
                                 if (_evidenceAttached &&
                                     _photoError == null) ...[
                                   const SizedBox(height: 6),
-                                  const Text(
+                                  Text(
                                     'Evidence photo requirement satisfied.',
-                                    style: const TextStyle(
-                                        fontSize: 12, color: AppColors.ok),
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color:
+                                            colors.brightness == Brightness.dark
+                                                ? AppColors.darkOkInk
+                                                : AppColors.ok),
                                   ),
                                 ],
                               ],
                             ),
                           ),
                         ),
+                      ],
                     ],
                   ),
                 ),
@@ -455,37 +643,54 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
       bottomNavigationBar: Container(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceContainerLow,
-          border: Border(
-              top: BorderSide(
-                  color: Theme.of(context).colorScheme.outlineVariant)),
+          color: colors.surfaceContainerLow,
+          border: Border(top: BorderSide(color: colors.outlineVariant)),
         ),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Expanded(
-              flex: 2,
-              child: ElevatedButton.icon(
-                icon: _isSubmitting
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: const CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.white),
-                      )
-                    : const Icon(Icons.check_circle_outline, size: 18),
-                onPressed: (_isSubmitting || !hasNozzles || !_evidenceAttached)
-                    ? null
-                    : _submit,
-                label: Text(
-                    _isSubmitting ? 'Saving entry...' : 'Submit for approval'),
+            if (!_isSubmitting && (!hasNozzles || !_evidenceAttached))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8, top: 4),
+                child: Text(
+                  !hasNozzles
+                      ? 'No pumps are configured for this shift. Ask your manager to assign pumps.'
+                      : 'Attach the pour-back / evidence photo to enable submission.',
+                  textAlign: TextAlign.center,
+                  style:
+                      TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+                ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: OutlinedButton(
-                onPressed: _handleBack,
-                child: const Text('Cancel'),
-              ),
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: ElevatedButton.icon(
+                    icon: _isSubmitting
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: colors.onPrimary),
+                          )
+                        : const Icon(Icons.check_circle_outline, size: 18),
+                    onPressed:
+                        (_isSubmitting || !hasNozzles || !_evidenceAttached)
+                            ? null
+                            : _submit,
+                    label: Text(_isSubmitting
+                        ? 'Saving entry...'
+                        : 'Submit for approval'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _handleBack,
+                    child: const Text('Cancel'),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

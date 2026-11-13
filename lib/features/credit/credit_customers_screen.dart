@@ -1,3 +1,6 @@
+import '../../core/widgets/workspace_app_bar.dart';
+import '../../core/widgets/operational_layout.dart';
+import '../../core/widgets/operational_form_scaffold.dart';
 import 'package:flutter/material.dart';
 import '../../models/user_profile.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +10,7 @@ import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/operations_workspace.dart';
 import '../../models/credit_customer.dart';
 import '../../state/station_app_state.dart';
+import '../../core/theme/app_spacing.dart';
 
 class CreditCustomersScreen extends StatefulWidget {
   final VoidCallback onBack;
@@ -20,6 +24,7 @@ class CreditCustomersScreen extends StatefulWidget {
 class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
   final state = StationAppState.instance;
   final TextEditingController _searchController = TextEditingController();
+  String _statusFilter = 'All';
 
   @override
   void initState() {
@@ -40,10 +45,19 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
 
   List<CreditCustomer> get _filteredCustomers {
     final query = _searchController.text.trim().toLowerCase();
-    if (query.isEmpty) return state.creditCustomers;
-    return state.creditCustomers
-        .where((c) => c.name.toLowerCase().contains(query))
-        .toList();
+    var list = state.creditCustomers;
+    if (_statusFilter != 'All') {
+      list = list
+          .where((c) => switch (_statusFilter) {
+                'Current' => c.status == CustomerCreditStatus.current,
+                'Overdue' => c.status == CustomerCreditStatus.overdue,
+                'Settled' => c.status == CustomerCreditStatus.settled,
+                _ => true,
+              })
+          .toList();
+    }
+    if (query.isEmpty) return list;
+    return list.where((c) => c.name.toLowerCase().contains(query)).toList();
   }
 
   void _showCreateResultSnackBar(String result) {
@@ -68,6 +82,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
     final companyController = TextEditingController();
     final contactController = TextEditingController();
     final termsController = TextEditingController();
+    final limitController = TextEditingController();
     String error = '';
     bool isSubmitting = false;
 
@@ -117,6 +132,14 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                       decoration: const InputDecoration(hintText: '30'),
                       onChanged: (_) => setDialogState(() => error = ''),
                     ),
+                    const SizedBox(height: 14),
+                    const Text('Approved credit limit (NGN) *'),
+                    TextField(
+                        controller: limitController,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        decoration: const InputDecoration(
+                            hintText: 'Maximum approved outstanding balance')),
                     if (error.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       Text(
@@ -144,6 +167,15 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                         final company = companyController.text.trim();
                         final contact = contactController.text.trim();
                         final terms = int.tryParse(termsController.text.trim());
+                        final creditLimit = double.tryParse(
+                            limitController.text.trim().replaceAll(',', ''));
+                        if (creditLimit == null ||
+                            !creditLimit.isFinite ||
+                            creditLimit <= 0) {
+                          setDialogState(() => error =
+                              'Enter a positive approved credit limit.');
+                          return;
+                        }
                         if (company.isEmpty || contact.isEmpty) {
                           setDialogState(() => error =
                               'Company name and contact person are required.');
@@ -162,6 +194,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                           companyName: company,
                           contactPerson: contact,
                           paymentTermsDays: terms,
+                          creditLimit: creditLimit,
                         );
                         if (!mounted) return;
                         if (ctx.mounted) Navigator.pop(ctx);
@@ -169,7 +202,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                       },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
-                  foregroundColor: Colors.white,
+                  foregroundColor: Theme.of(ctx).colorScheme.onPrimary,
                   minimumSize: const Size(48, 48),
                 ),
                 child: const Text('Add Customer'),
@@ -185,11 +218,13 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
     companyController.dispose();
     contactController.dispose();
     termsController.dispose();
+    limitController.dispose();
   }
 
   Future<void> _showRepaymentDialog(CreditCustomer customer) async {
     final amountController = TextEditingController();
     String error = '';
+    bool isSubmitting = false;
 
     final route = DialogRoute<void>(
       context: context,
@@ -219,7 +254,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                           color:
                               Theme.of(context).colorScheme.onSurfaceVariant),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppSpacing.md),
                     const Text('Amount *',
                         style: const TextStyle(
                             fontSize: 13, fontWeight: FontWeight.bold)),
@@ -232,7 +267,8 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                         FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))
                       ],
                       decoration: const InputDecoration(
-                          prefixText: '₦ ', hintText: 'e.g. 50,000'),
+                          prefixText: CurrencyFormatter.nairaSymbol,
+                          hintText: 'e.g. 50,000'),
                       onChanged: (_) => setDialogState(() => error = ''),
                     ),
                     if (error.isNotEmpty) ...[
@@ -256,33 +292,119 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                 child: const Text('Cancel'),
               ),
               ElevatedButton(
-                onPressed: () {
-                  final amount = double.tryParse(
-                          amountController.text.trim().replaceAll(',', '')) ??
-                      0.0;
-                  if (amount <= 0) {
-                    setDialogState(
-                        () => error = 'Enter an amount greater than ₦0.');
-                    return;
-                  }
-                  state.recordCreditRepayment(
-                      customerId: customer.id, amount: amount);
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      backgroundColor: AppColors.ok,
-                      behavior: SnackBarBehavior.floating,
-                      content: Text(
-                          'Repayment of ${CurrencyFormatter.formatNaira(amount)} recorded'),
-                    ),
-                  );
-                },
+                onPressed: isSubmitting
+                    ? null
+                    : () async {
+                        final amount = double.tryParse(amountController.text
+                                .trim()
+                                .replaceAll(',', '')) ??
+                            0.0;
+                        if (amount <= 0) {
+                          setDialogState(
+                              () => error = 'Enter an amount greater than ₦0.');
+                          return;
+                        }
+                        if (amount > customer.outstanding) {
+                          setDialogState(() => error =
+                              'Amount exceeds the outstanding balance of ${CurrencyFormatter.formatNaira(customer.outstanding)}.');
+                          return;
+                        }
+
+                        setDialogState(() {
+                          isSubmitting = true;
+                          error = '';
+                        });
+                        final confirmed = await showDialog<bool>(
+                          context: context,
+                          builder: (cctx) => AlertDialog(
+                            title: const Text('Confirm credit repayment?'),
+                            content: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${customer.name} · ${CurrencyFormatter.formatNaira(amount)}',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 15,
+                                      color:
+                                          Theme.of(cctx).colorScheme.onSurface),
+                                ),
+                                const SizedBox(height: AppSpacing.xs),
+                                Text(
+                                  'Outstanding after repayment: ${CurrencyFormatter.formatNaira(customer.outstanding - amount)}',
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      color:
+                                          Theme.of(cctx).colorScheme.onSurface),
+                                ),
+                                const SizedBox(height: AppSpacing.sm),
+                                Text(
+                                  'Recording a repayment reduces what the customer owes and keeps a payment record for review.',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      color: Theme.of(cctx)
+                                          .colorScheme
+                                          .onSurfaceVariant),
+                                ),
+                              ],
+                            ),
+                            actions: [
+                              TextButton(
+                                  onPressed: () => Navigator.pop(cctx, false),
+                                  child: const Text('Cancel')),
+                              ElevatedButton(
+                                onPressed: () => Navigator.pop(cctx, true),
+                                style: ElevatedButton.styleFrom(
+                                    backgroundColor: AppColors.primary,
+                                    foregroundColor:
+                                        Theme.of(cctx).colorScheme.onPrimary),
+                                child: const Text('Confirm & Record'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (confirmed != true) {
+                          if (ctx.mounted) {
+                            setDialogState(() => isSubmitting = false);
+                          }
+                          return;
+                        }
+                        try {
+                          state.recordCreditRepayment(
+                              customerId: customer.id, amount: amount);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              backgroundColor: AppColors.ok,
+                              behavior: SnackBarBehavior.floating,
+                              content: Text(
+                                  'Repayment of ${CurrencyFormatter.formatNaira(amount)} recorded for ${customer.name}'),
+                            ),
+                          );
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            setDialogState(() {
+                              isSubmitting = false;
+                              error = 'Could not record repayment: $e';
+                            });
+                          }
+                        }
+                      },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
-                  foregroundColor: Colors.white,
+                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
                   minimumSize: const Size(48, 48),
                 ),
-                child: const Text('Record Repayment'),
+                child: isSubmitting
+                    ? SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Theme.of(context).colorScheme.onPrimary))
+                    : const Text('Record Repayment'),
               ),
             ],
           );
@@ -299,12 +421,12 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
     final colors = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(AppSpacing.md),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(customer.name, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppSpacing.xs),
             StatusChip(
               label: switch (customer.status) {
                 CustomerCreditStatus.current => 'Current',
@@ -315,20 +437,22 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                   ? ChipType.bad
                   : ChipType.ok,
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: AppSpacing.md),
             Text('Outstanding balance',
                 style: TextStyle(color: colors.onSurfaceVariant)),
             Text(CurrencyFormatter.formatNaira(customer.outstanding),
                 style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 12),
+            const SizedBox(height: AppSpacing.sm),
             Text('Last repayment: ${customer.lastRepayment}'),
             const SizedBox(height: 4),
             Text('Payment terms: ${customer.dueDate}'),
-            const SizedBox(height: 16),
+            const SizedBox(height: AppSpacing.md),
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: () => _showRepaymentDialog(customer),
+                onPressed: state.currentUser.canActAsCashier
+                    ? () => _showRepaymentDialog(customer)
+                    : null,
                 icon: const Icon(Icons.payments_outlined),
                 label: const Text('Repayment'),
               ),
@@ -345,8 +469,16 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
     final totalOutstanding =
         state.creditCustomers.fold(0.0, (s, c) => s + c.outstanding);
 
-    return Scaffold(
-      appBar: AppBar(
+    return OperationalFormScaffold(
+      stationName: state.currentStationName,
+      taskTitle: 'Customer credit',
+      guidance: const [
+        'Find the customer and check their outstanding balance.',
+        'Review their credit limit and account history.',
+        'Record repayments separately from new credit sales.'
+      ],
+      appBar: WorkspaceAppBar(
+        context: context,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           tooltip: 'Back',
@@ -355,7 +487,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Credit Customers Ledger',
+            const Text('Customer credit',
                 style:
                     const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             Text('Customer credit and repayments',
@@ -366,7 +498,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
         ),
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(AppSpacing.lg),
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1000),
@@ -384,22 +516,11 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                             width: narrow
                                 ? constraints.maxWidth
                                 : constraints.maxWidth - 420,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text('Customer accounts',
-                                    style: const TextStyle(
-                                        fontSize: 24,
-                                        fontWeight: FontWeight.w600)),
-                                const SizedBox(height: 6),
-                                Text(
-                                    'Review credit balances and record customer repayments.',
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant)),
-                              ],
+                            child: const OperationalPageHeader(
+                              eyebrow: 'CUSTOMER ACCOUNTS',
+                              title: 'Manage customer credit',
+                              description:
+                                  'Review balances, credit limits and customer repayments.',
                             )),
                         SizedBox(
                             width: narrow ? constraints.maxWidth : 240,
@@ -417,12 +538,82 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                             label: const Text('Add customer')),
                       ]);
                 }),
-                const SizedBox(height: 16),
+                const SizedBox(height: AppSpacing.md),
+
+                // Scope and Dual-Custody Audit Bar
+                Container(
+                  padding: const EdgeInsets.all(AppSpacing.sm),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    border: Border.all(
+                        color: Theme.of(context).colorScheme.outlineVariant),
+                    borderRadius: AppRadii.cardRadius,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.shield_outlined,
+                              size: 16, color: AppColors.primary),
+                          const SizedBox(width: AppSpacing.xs),
+                          Expanded(
+                            child: Text(
+                              'Credit entries need approval',
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color:
+                                      Theme.of(context).colorScheme.onSurface),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        'Station: ${state.currentStationName}',
+                        style: TextStyle(
+                            fontSize: 11,
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Record credit sales against the approved customer. Record repayments separately so the balance stays clear.',
+                        style: TextStyle(
+                            fontSize: 11,
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          for (final status in [
+                            'All',
+                            'Current',
+                            'Overdue',
+                            'Settled'
+                          ])
+                            ChoiceChip(
+                              label: Text(status,
+                                  style: const TextStyle(fontSize: 11)),
+                              selected: _statusFilter == status,
+                              onSelected: (_) =>
+                                  setState(() => _statusFilter = status),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.md),
 
                 // Search Bar
                 Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(AppSpacing.sm),
                     child: TextField(
                       controller: _searchController,
                       decoration: InputDecoration(
@@ -438,7 +629,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                   ),
                 ),
 
-                const SizedBox(height: 12),
+                const SizedBox(height: AppSpacing.sm),
 
                 // Customer Data Table or Empty State
                 if (customers.isEmpty)
@@ -454,9 +645,9 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                                 color: Theme.of(context)
                                     .colorScheme
                                     .onSurfaceVariant),
-                            const SizedBox(height: 12),
+                            const SizedBox(height: AppSpacing.sm),
                             Text(
-                              'No Credit Customers Registered',
+                              'No credit customers yet',
                               style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.bold,
@@ -465,7 +656,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Authorized commercial fleet accounts will appear here once registered by the Director.',
+                              'Approved customer accounts appear here after the Director adds them.',
                               style: TextStyle(
                                   fontSize: 13,
                                   color: Theme.of(context)
@@ -483,7 +674,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                 else
                   Card(
                     child: Padding(
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(AppSpacing.md),
                       child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
                         child: DataTable(
@@ -545,7 +736,9 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                                     icon: const Icon(Icons.payments, size: 18),
                                     style: TextButton.styleFrom(
                                         minimumSize: const Size(48, 48)),
-                                    onPressed: () => _showRepaymentDialog(cust),
+                                    onPressed: state.currentUser.canActAsCashier
+                                        ? () => _showRepaymentDialog(cust)
+                                        : null,
                                   ),
                                 ),
                               ],
@@ -556,7 +749,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                     ),
                   ),
 
-                const SizedBox(height: 8),
+                const SizedBox(height: AppSpacing.xs),
                 Text(
                   'Note: Only Directors can authorize new credit customers and set credit limits.',
                   style: TextStyle(

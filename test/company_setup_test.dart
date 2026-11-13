@@ -8,6 +8,11 @@ import 'package:ajadico_gas/models/user_profile.dart';
 import 'package:ajadico_gas/state/station_app_state.dart';
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    OfflineSyncService.instance.stopPeriodicCheckForTesting();
+  });
+  tearDown(() => OfflineSyncService.instance.stopPeriodicCheckForTesting());
   tearDownAll(() => OfflineSyncService.instance.dispose());
   testWidgets('APK company form accepts no URL but never saves offline',
       (tester) async {
@@ -47,7 +52,7 @@ void main() {
       await tester.tap(find.text('Next step'));
       await tester.pumpAndSettle();
     }
-    expect(find.textContaining('Not approved for live operations.'),
+    expect(find.textContaining('Check actual tank stock'),
         findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

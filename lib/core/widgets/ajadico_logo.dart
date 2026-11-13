@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../constants/app_colors.dart';
+import '../theme/app_spacing.dart';
 
 /// Renders the official Ajadico Energy emblem and typography.
 ///
@@ -78,35 +79,41 @@ class AjadicoLogo extends StatelessWidget {
       children: [
         _buildEmblemWidget(size),
         const SizedBox(width: 10),
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'AJADICO ENERGY',
-              style: TextStyle(
-                fontSize: size * 0.44,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 1.1,
-                color:
-                    textColor ?? (isMonochrome ? Colors.black : AppColors.ink),
-                height: 1.1,
-              ),
-            ),
-            if (showSubtitle) ...[
-              const SizedBox(height: 1),
-              Text(
-                'RETAIL PETROLEUM & GAS',
-                style: TextStyle(
-                  fontSize: size * 0.24,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.5,
-                  color: isMonochrome ? Colors.black87 : AppColors.muted,
-                  height: 1.1,
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'AJADICO ENERGY',
+                  style: TextStyle(
+                    fontSize: size * 0.44,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.1,
+                    color: textColor ??
+                        (isMonochrome ? Colors.black : AppColors.ink),
+                    height: 1.1,
+                  ),
                 ),
-              ),
-            ],
-          ],
+                if (showSubtitle) ...[
+                  const SizedBox(height: 1),
+                  Text(
+                    'RETAIL PETROLEUM & GAS',
+                    style: TextStyle(
+                      fontSize: size * 0.24,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.5,
+                      color: isMonochrome ? Colors.black87 : AppColors.muted,
+                      height: 1.1,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ),
       ],
     );
@@ -118,7 +125,7 @@ class AjadicoLogo extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         _buildEmblemWidget(size),
-        const SizedBox(height: 12),
+        const SizedBox(height: AppSpacing.sm),
         Text(
           'AJADICO ENERGY',
           style: TextStyle(

@@ -3,6 +3,10 @@ enum SyncItemStatus {
   pending,
   syncing,
   failed,
+
+  /// The server rejected the transaction repeatedly; automatic replay has
+  /// stopped and the record needs an operator to review and retry it.
+  dead,
   completed,
 }
 
@@ -23,6 +27,7 @@ enum SyncActionType {
   interimCashDrop,
   posTransaction,
   evidencePhotoUpload,
+  evidencePhotoDelete,
   evidencePhoto,
   remittanceVerification,
   shortageAdjustment,
@@ -34,6 +39,15 @@ enum SyncActionType {
   nozzleCreate,
   creditCustomerCreate,
   shiftAdjustment,
+
+  /// A staff member onboarded while the tablet was offline. The row is created
+  /// on the server once connectivity returns.
+  staffCreate,
+
+  /// A queued record whose action type this build does not understand. It is
+  /// never dispatched; it is parked for manual review instead of being
+  /// replayed as an unrelated transaction.
+  unknown,
 }
 
 /// Represents an idempotent forecourt transaction queued for database synchronization
@@ -47,8 +61,15 @@ class SyncQueueItem {
   final String? ownerStationId;
   SyncItemStatus status;
   int retryCount;
+
+  /// Consecutive server rejections. Unlike [retryCount] this never counts a
+  /// transient network failure, so only a real refusal can dead-letter.
+  int rejectionCount;
   String? lastError;
   DateTime? lastAttemptedAt;
+
+  /// Earliest moment this item may be replayed again (exponential backoff).
+  DateTime? nextAttemptAt;
 
   SyncQueueItem({
     required this.id,
@@ -60,9 +81,14 @@ class SyncQueueItem {
     this.ownerStationId,
     this.status = SyncItemStatus.pending,
     this.retryCount = 0,
+    this.rejectionCount = 0,
     this.lastError,
     this.lastAttemptedAt,
+    this.nextAttemptAt,
   });
+
+  /// True when automatic replay has stopped for this record.
+  bool get isDead => status == SyncItemStatus.dead;
 
   Map<String, dynamic> toJson() {
     return {
@@ -75,31 +101,44 @@ class SyncQueueItem {
       'ownerStationId': ownerStationId,
       'status': status.name,
       'retryCount': retryCount,
+      'rejectionCount': rejectionCount,
       'lastError': lastError,
       'lastAttemptedAt': lastAttemptedAt?.toIso8601String(),
+      'nextAttemptAt': nextAttemptAt?.toIso8601String(),
     };
   }
 
   factory SyncQueueItem.fromJson(Map<String, dynamic> json) {
+    final rawActionType = json['actionType'] as String?;
+    final resolvedActionType = SyncActionType.values.firstWhere(
+      (e) => e.name == rawActionType,
+      orElse: () => SyncActionType.unknown,
+    );
+    final isUnknownAction = resolvedActionType == SyncActionType.unknown;
+    final storedStatus = SyncItemStatus.values.firstWhere(
+      (e) => e.name == json['status'],
+      orElse: () => SyncItemStatus.pending,
+    );
     return SyncQueueItem(
       id: json['id'] as String,
-      actionType: SyncActionType.values.firstWhere(
-        (e) => e.name == json['actionType'],
-        orElse: () => SyncActionType.remittanceSubmission,
-      ),
+      actionType: resolvedActionType,
       payload: Map<String, dynamic>.from(json['payload'] as Map),
       createdAt: DateTime.parse(json['createdAt'] as String),
       ownerProfileId: json['ownerProfileId'] as String?,
       ownerAuthUserId: json['ownerAuthUserId'] as String?,
       ownerStationId: json['ownerStationId'] as String?,
-      status: SyncItemStatus.values.firstWhere(
-        (e) => e.name == json['status'],
-        orElse: () => SyncItemStatus.pending,
-      ),
+      // An action this build cannot dispatch can never be replayed safely.
+      status: isUnknownAction ? SyncItemStatus.dead : storedStatus,
       retryCount: json['retryCount'] as int? ?? 0,
-      lastError: json['lastError'] as String?,
+      rejectionCount: json['rejectionCount'] as int? ?? 0,
+      lastError: isUnknownAction
+          ? 'Unsupported queued action type "${rawActionType ?? 'unknown'}". Review this record on a supported build.'
+          : json['lastError'] as String?,
       lastAttemptedAt: json['lastAttemptedAt'] != null
           ? DateTime.parse(json['lastAttemptedAt'] as String)
+          : null,
+      nextAttemptAt: json['nextAttemptAt'] != null
+          ? DateTime.parse(json['nextAttemptAt'] as String)
           : null,
     );
   }
@@ -118,6 +157,8 @@ class SyncQueueItem {
 
   String get humanTitle {
     switch (actionType) {
+      case SyncActionType.evidencePhotoDelete:
+        return 'Discard unused evidence photo';
       case SyncActionType.shiftAdjustment:
         return 'Pump expense / non-sale fuel';
       case SyncActionType.closingReadings:
@@ -158,6 +199,8 @@ class SyncQueueItem {
         return 'Station Nozzle Setup';
       case SyncActionType.creditCustomerCreate:
         return 'Credit Customer Onboard';
+      case SyncActionType.staffCreate:
+        return 'Staff Onboarding';
       case SyncActionType.bankDepositConfirmation:
         return 'Commercial Bank Deposit Verification';
       case SyncActionType.bankDepositRecord:
@@ -170,6 +213,8 @@ class SyncQueueItem {
         return 'Forecourt Receipt / Waybill Photo';
       case SyncActionType.evidencePhoto:
         return 'POS Transaction Evidence Photo';
+      case SyncActionType.unknown:
+        return 'Unsupported Queued Record';
     }
   }
 }

@@ -21,10 +21,16 @@
 --      live read model (product_id/price_per_litre/effective_from)
 --   6. attendant_pin_login RPC (works with plaintext today, crypt() hashes
 --      tomorrow) — the app calls it as p_station_id/p_profile_id/p_pin
---   7. Storage buckets the app uploads to (all public, idempotent):
+--   7. Storage buckets the app uploads to (PRIVATE, idempotent — evidence is
+--      read through signed URLs, never public URLs):
 --      remittance-evidence, delivery-waybills, expense-receipts,
 --      bank-teller-slips, calibration-evidence, credit-requisitions
 --   8. RLS policies + grants so the app's publishable (anon) key can write
+--
+--   THEN APPLY: supabase/migrations/20261022_branch_scoped_rls.sql
+--      It replaces the development catch-all policy below with branch-scoped
+--      row policies and takes the evidence buckets fully off public read.
+--      Do not treat this file alone as a production security posture.
 -- ----------------------------------------------------------------------------
 
 -- ============================================================================
@@ -106,9 +112,12 @@ create table if not exists public.attendant_shortages (
 
 alter table public.bank_deposits      add column if not exists is_confirmed boolean default false;
 alter table public.credit_sales       add column if not exists vehicle_reg text;
+alter table public.credit_sales       add column if not exists vehicle_number varchar(30);
 alter table public.credit_sales       add column if not exists total_amount numeric(14,2);
 alter table public.credit_sales       add column if not exists recorded_at timestamptz default now();
+alter table public.credit_sales       add column if not exists signed_requisition_url text;
 alter table public.remittance_evidence add column if not exists created_at timestamptz default now();
+alter table public.remittance_evidence add column if not exists uploaded_at timestamptz default now();
 alter table public.tank_dips          add column if not exists physical_dip_litres numeric(14,3);
 alter table public.tank_dips          add column if not exists dip_stick_cm numeric(8,2);
 alter table public.tank_dips          add column if not exists book_stock_litres numeric(14,3);
@@ -370,7 +379,8 @@ create trigger app_price_directive_fill
 -- App call: client.rpc('attendant_pin_login',
 --            params: {p_station_id, p_profile_id, p_pin})
 -- Returns:  {"success": true, "user": {...}} | {"success": false, "message": ...}
--- Accepts today's plaintext pin_hash values and crypt() hashes ($...$...) too.
+-- Accepts the SHA-256 hex digest written by the app, crypt() hashes
+-- ($...$...) and legacy plaintext pin_hash values.
 -- ============================================================================
 
 create extension if not exists pgcrypto with schema extensions;
@@ -397,8 +407,13 @@ begin
 
   if found and prof.pin_hash is not null and p_pin is not null then
     if prof.pin_hash ~ '^\$[^$]+\$' then
+      -- bcrypt / crypt hash
       v_ok := (crypt(p_pin, prof.pin_hash) = prof.pin_hash);
+    elsif length(prof.pin_hash) = 64 and prof.pin_hash ~ '^[0-9a-f]{64}$' then
+      -- SHA-256 hex digest written by the app (no plaintext PIN is stored)
+      v_ok := (prof.pin_hash = encode(digest(p_pin, 'sha256'), 'hex'));
     else
+      -- legacy plaintext pin
       v_ok := (prof.pin_hash = p_pin);
     end if;
   end if;
@@ -444,34 +459,60 @@ grant execute on function public.app_add_credit_outstanding(uuid, numeric) to an
 -- SECTION 7 — Storage buckets for evidence photos & receipts
 -- (app screens pass bucketName: remittance-evidence, delivery-waybills,
 --  expense-receipts, bank-teller-slips, calibration-evidence,
---  credit-requisitions; uploadBinary + getPublicUrl reads)
+--  credit-requisitions; uploadBinary + createSignedUrl reads)
+--
+-- The buckets are PRIVATE. The app never reads a public URL — every evidence
+-- photo is resolved with a 300 second signed URL
+-- (SupabaseRepository.resolveEvidenceUrl), so public read is unnecessary.
+--
+-- The kiosk (attendant tablet) signs in with the publishable key and has no
+-- JWT, so uploads stay available to `anon`. supabase/migrations/
+-- 20261022_branch_scoped_rls.sql then narrows every policy to the branch the
+-- tablet is acting for.
 -- ============================================================================
 
 insert into storage.buckets (id, name, public)
-values ('remittance-evidence',  'remittance-evidence',  true),
-       ('delivery-waybills',    'delivery-waybills',    true),
-       ('expense-receipts',     'expense-receipts',     true),
-       ('bank-teller-slips',    'bank-teller-slips',    true),
-       ('calibration-evidence', 'calibration-evidence', true),
-       ('credit-requisitions',  'credit-requisitions',  true)
-on conflict (id) do nothing;
+values ('remittance-evidence',  'remittance-evidence',  false),
+       ('delivery-waybills',    'delivery-waybills',    false),
+       ('expense-receipts',     'expense-receipts',     false),
+       ('bank-teller-slips',    'bank-teller-slips',    false),
+       ('calibration-evidence', 'calibration-evidence', false),
+       ('credit-requisitions',  'credit-requisitions',  false)
+on conflict (id) do update set public = false;
 
 drop policy if exists "ajadico evidence public read" on storage.objects;
-create policy "ajadico evidence public read"
-  on storage.objects for select to public
+drop policy if exists "ajadico evidence write" on storage.objects;
+
+drop policy if exists "ajadico evidence read" on storage.objects;
+create policy "ajadico evidence read"
+  on storage.objects for select to authenticated
   using (bucket_id in ('remittance-evidence', 'delivery-waybills',
                        'expense-receipts', 'bank-teller-slips',
                        'calibration-evidence', 'credit-requisitions'));
 
-drop policy if exists "ajadico evidence write" on storage.objects;
-create policy "ajadico evidence write"
-  on storage.objects for all to anon, authenticated
+drop policy if exists "ajadico evidence upload" on storage.objects;
+create policy "ajadico evidence upload"
+  on storage.objects for insert to anon, authenticated
+  with check (bucket_id in ('remittance-evidence', 'delivery-waybills',
+                            'expense-receipts', 'bank-teller-slips',
+                            'calibration-evidence', 'credit-requisitions'));
+
+drop policy if exists "ajadico evidence overwrite" on storage.objects;
+create policy "ajadico evidence overwrite"
+  on storage.objects for update to anon, authenticated
   using (bucket_id in ('remittance-evidence', 'delivery-waybills',
                        'expense-receipts', 'bank-teller-slips',
                        'calibration-evidence', 'credit-requisitions'))
   with check (bucket_id in ('remittance-evidence', 'delivery-waybills',
                             'expense-receipts', 'bank-teller-slips',
                             'calibration-evidence', 'credit-requisitions'));
+
+drop policy if exists "ajadico evidence delete" on storage.objects;
+create policy "ajadico evidence delete"
+  on storage.objects for delete to authenticated
+  using (bucket_id in ('remittance-evidence', 'delivery-waybills',
+                       'expense-receipts', 'bank-teller-slips',
+                       'calibration-evidence', 'credit-requisitions'));
 
 -- ============================================================================
 -- SECTION 8 — RLS + grants for every table the app touches
@@ -481,6 +522,12 @@ create policy "ajadico evidence write"
 -- honest trade-off: the publishable key ships in the APK, so this protects
 -- against schema accidents, not against a determined attacker. Server-
 -- provisioned auth is the hardening step later.
+--
+-- The "ajadico full access" policy created below is a DEVELOPMENT placeholder:
+-- it lets every branch read and write every row. It is dropped and replaced
+-- by branch scoped policies by
+--   supabase/migrations/20261022_branch_scoped_rls.sql
+-- which MUST be applied before any production deployment.
 -- ============================================================================
 
 grant usage on schema public to anon, authenticated;

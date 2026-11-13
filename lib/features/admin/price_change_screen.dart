@@ -1,9 +1,16 @@
+import '../../core/widgets/workspace_app_bar.dart';
+import '../../core/widgets/operational_form_scaffold.dart';
+import '../../core/widgets/operational_layout.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/widgets/restricted_access_view.dart';
 import '../../core/navigation/shell_back_guard.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../models/user_profile.dart';
 import '../../state/station_app_state.dart';
+import '../../core/widgets/discard_changes_dialog.dart';
+import '../../core/theme/app_spacing.dart';
 
 class PriceChangeScreen extends StatefulWidget {
   final VoidCallback onBack;
@@ -29,10 +36,13 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
       TextEditingController();
   late Map<int, TextEditingController> _meterControllers;
 
+  bool _metersDirty = false;
+
   @override
   bool get hasUnsavedWork =>
       _authorizedReasonController.text.trim().isNotEmpty ||
-      _newPriceController.text.trim() != _currentPriceText(_selectedProduct);
+      _newPriceController.text.trim() != _currentPriceText(_selectedProduct) ||
+      _metersDirty;
 
   String _currentPriceText(String product) {
     final price = product == 'PMS' ? state.pmsPrice : state.agoPrice;
@@ -52,6 +62,25 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
           text: (n.closingReading ?? n.openingReading).toStringAsFixed(1),
         )
     };
+    for (var c in _meterControllers.values) {
+      c.addListener(_onMeterChanged);
+    }
+  }
+
+  void _onMeterChanged() {
+    final dirty = !_areMetersAtBaseline();
+    if (dirty != _metersDirty && mounted) setState(() => _metersDirty = dirty);
+  }
+
+  bool _areMetersAtBaseline() {
+    for (var n in state.nozzles) {
+      final controller = _meterControllers[n.nozzleNumber];
+      if (controller == null) continue;
+      final baseline =
+          (n.closingReading ?? n.openingReading).toStringAsFixed(1);
+      if (controller.text.trim() != baseline) return false;
+    }
+    return true;
   }
 
   void _onReasonChanged() {
@@ -83,26 +112,13 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
       widget.onBack();
       return;
     }
-    final discard = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Discard price change?'),
-        content: const Text(
-            'This screen has unsaved price authorization input. Leaving now discards it.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Keep Editing')),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.bad, foregroundColor: Colors.white),
-            child: const Text('Discard'),
-          ),
-        ],
-      ),
+    final discard = await confirmDiscardChanges(
+      context,
+      title: 'Discard price change?',
+      message:
+          'This screen has unsaved price authorization input. Leaving now discards it.',
     );
-    if (discard == true) widget.onBack();
+    if (discard) widget.onBack();
   }
 
   Future<void> _submit() async {
@@ -125,7 +141,9 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
       return;
     }
 
-    final newPrice = double.tryParse(_newPriceController.text.trim()) ?? 0.0;
+    final newPrice =
+        double.tryParse(_newPriceController.text.trim().replaceAll(',', '')) ??
+            0.0;
     if (newPrice <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -139,6 +157,8 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
 
     final oldPrice =
         _selectedProduct == 'PMS' ? state.pmsPrice : state.agoPrice;
+    final dialogDark = Theme.of(context).brightness == Brightness.dark;
+    final dialogScheme = Theme.of(context).colorScheme;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -149,20 +169,50 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
           children: [
             Text(
               '$_selectedProduct: ${CurrencyFormatter.formatNaira(oldPrice)}/L  →  ${CurrencyFormatter.formatNaira(newPrice)}/L',
-              style: const TextStyle(
+              style: TextStyle(
                   fontWeight: FontWeight.bold,
                   fontSize: 15,
-                  color: AppColors.ink),
+                  color: dialogScheme.onSurface),
             ),
             const SizedBox(height: 10),
             Text(
               'Confirm the price instruction and recorded meter readings before applying the change.',
-              style: const TextStyle(fontSize: 13, color: AppColors.slate),
+              style:
+                  TextStyle(fontSize: 13, color: dialogScheme.onSurfaceVariant),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: AppSpacing.sm),
             Text(
               'Directive: $reason',
-              style: const TextStyle(fontSize: 12, color: AppColors.muted),
+              style:
+                  TextStyle(fontSize: 12, color: dialogScheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: dialogDark
+                    ? AppColors.darkInput
+                    : AppColors.tableHeaderSurface,
+                borderRadius: AppRadii.controlRadius,
+                border: Border.all(color: dialogScheme.outlineVariant),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.shield_outlined,
+                      size: 16,
+                      color: dialogDark
+                          ? AppColors.darkBankInk
+                          : AppColors.primary),
+                  const SizedBox(width: AppSpacing.xs),
+                  Expanded(
+                    child: Text(
+                      'Dual-custody audit trail: Applied under Director authority (${state.currentUser.fullName}). All previous sales lock at the old tariff; new tariff takes effect immediately with recorded meter cutoffs.',
+                      style: TextStyle(
+                          fontSize: 11, color: dialogScheme.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -189,9 +239,19 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
     final Map<int, double> snapshots = {};
     for (var n
         in state.nozzles.where((n) => n.productName == _selectedProduct)) {
-      final dial =
-          double.tryParse(_meterControllers[n.nozzleNumber]?.text ?? '') ??
-              n.openingReading;
+      final dial = double.tryParse(
+          (_meterControllers[n.nozzleNumber]?.text ?? '')
+              .trim()
+              .replaceAll(',', ''));
+      if (dial == null ||
+          !dial.isFinite ||
+          dial < n.openingReading ||
+          (n.closingReading != null && dial < n.closingReading!)) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content:
+                Text('Enter a valid, non-decreasing cutoff for ${n.label}.')));
+        return;
+      }
       snapshots[n.nozzleNumber] = dial;
     }
 
@@ -251,50 +311,143 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
     }
 
     final reasonReady = _authorizedReasonController.text.trim().isNotEmpty;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final scheme = Theme.of(context).colorScheme;
 
-    return Scaffold(
-      appBar: AppBar(
+    return OperationalFormScaffold(
+      stationName: state.currentStationName,
+      taskTitle: 'Fuel prices',
+      guidance: const [
+        'Check the station and select the product to change.',
+        'Enter the new price and each affected meter reading at the time of the change.',
+        'Give the reason and review the change before confirming.'
+      ],
+      appBar: WorkspaceAppBar(
+        context: context,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           tooltip: 'Back',
           onPressed: _handleBack,
         ),
-        title: const Column(
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Fuel Price Authorization',
+            const Text('Fuel prices',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            Text('Retail price control',
-                style: TextStyle(fontSize: 13, color: AppColors.muted)),
+            Text('Selling prices per litre',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
           ],
         ),
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(AppSpacing.lg),
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1000),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Update retail price',
-                  style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.ink,
+                const OperationalPageHeader(
+                    eyebrow: 'STATION OPERATIONS',
+                    title: 'Update fuel prices',
+                    description:
+                        'Enter the new price and the meter reading where it starts for each affected nozzle.'),
+
+                // Scope and Audit Bar
+                Container(
+                  padding: const EdgeInsets.all(AppSpacing.sm),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    border: Border.all(
+                        color: Theme.of(context).colorScheme.outlineVariant),
+                    borderRadius: AppRadii.cardRadius,
+                  ),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final isNarrow = constraints.maxWidth < 600;
+                      final stationChip = Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.storefront_outlined,
+                              size: 15, color: scheme.onSurfaceVariant),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Station: ${state.currentStationName}',
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSurface),
+                            ),
+                          ),
+                        ],
+                      );
+                      final auditChip = Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.shield_outlined,
+                              size: 15,
+                              color: dark
+                                  ? AppColors.darkOkInk
+                                  : AppColors.primary),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Only authorised staff can change prices',
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: dark
+                                      ? AppColors.darkOkInk
+                                      : AppColors.primary),
+                            ),
+                          ),
+                        ],
+                      );
+                      final timingChip = Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.schedule,
+                              size: 15, color: scheme.onSurfaceVariant),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'New prices start when saved',
+                              style: TextStyle(
+                                  fontSize: 12, color: scheme.onSurfaceVariant),
+                            ),
+                          ),
+                        ],
+                      );
+
+                      if (isNarrow) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            stationChip,
+                            const SizedBox(height: 6),
+                            timingChip,
+                            const SizedBox(height: 6),
+                            auditChip,
+                          ],
+                        );
+                      }
+
+                      return Wrap(
+                        spacing: AppSpacing.md,
+                        runSpacing: 8,
+                        children: [stationChip, timingChip, auditChip],
+                      );
+                    },
                   ),
                 ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Record the instructed price and transition meter reading for each nozzle. Review shift totals after the change.',
-                  style: TextStyle(fontSize: 15, color: AppColors.muted),
-                ),
-                const SizedBox(height: 16),
+                const SizedBox(height: AppSpacing.md),
 
                 Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(AppSpacing.md),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -304,10 +457,10 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text('Product',
+                                  Text('Product',
                                       style: TextStyle(
                                           fontSize: 13,
-                                          color: AppColors.muted)),
+                                          color: scheme.onSurfaceVariant)),
                                   const SizedBox(height: 6),
                                   DropdownButtonFormField<String>(
                                     isExpanded: true,
@@ -329,33 +482,40 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
                                 ],
                               ),
                             ),
-                            const SizedBox(width: 12),
+                            const SizedBox(width: AppSpacing.sm),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text('New Retail Price (₦/L) *',
+                                  Text('New Retail Price (₦/L) *',
                                       style: TextStyle(
                                           fontSize: 13,
-                                          color: AppColors.ink,
+                                          color: scheme.onSurface,
                                           fontWeight: FontWeight.bold)),
                                   const SizedBox(height: 6),
                                   TextField(
                                     controller: _newPriceController,
-                                    keyboardType: TextInputType.number,
-                                    decoration:
-                                        const InputDecoration(prefixText: '₦ '),
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true),
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.allow(
+                                          RegExp(r'[0-9.,]'))
+                                    ],
+                                    decoration: const InputDecoration(
+                                        prefixText:
+                                            CurrencyFormatter.nairaSymbol),
                                   ),
                                 ],
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 16),
-                        const Text('Price instruction / reason *',
+                        const SizedBox(height: AppSpacing.md),
+                        Text('Price instruction / reason *',
                             style: TextStyle(
                                 fontSize: 13,
-                                color: AppColors.ink,
+                                color: scheme.onSurface,
                                 fontWeight: FontWeight.bold)),
                         const SizedBox(height: 6),
                         TextField(
@@ -372,8 +532,9 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
                               : 'Enter the reason for this price change.',
                           style: TextStyle(
                             fontSize: 12,
-                            color:
-                                reasonReady ? AppColors.muted : AppColors.bad,
+                            color: reasonReady
+                                ? scheme.onSurfaceVariant
+                                : (dark ? AppColors.darkBadInk : AppColors.bad),
                           ),
                         ),
                       ],
@@ -381,29 +542,29 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
                   ),
                 ),
 
-                const SizedBox(height: 8),
+                const SizedBox(height: AppSpacing.xs),
 
                 // Transition Meter Readings
                 Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(AppSpacing.md),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           'Meter readings at price change',
                           style: TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.bold,
-                              color: AppColors.ink),
+                              color: scheme.onSurface),
                         ),
                         const SizedBox(height: 4),
                         Text(
                           'Enter current physical meter reading on each $_selectedProduct pump at the moment of price change:',
-                          style: const TextStyle(
-                              fontSize: 13, color: AppColors.muted),
+                          style: TextStyle(
+                              fontSize: 13, color: scheme.onSurfaceVariant),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: AppSpacing.sm),
                         ...state.nozzles
                             .where((n) => n.productName == _selectedProduct)
                             .map((n) {
@@ -418,16 +579,17 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text('${n.label} (${n.productName})',
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.bold)),
+                                          style: TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              color: scheme.onSurface)),
                                       Text('Tank ${n.tankCode}',
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                               fontSize: 12,
-                                              color: AppColors.muted)),
+                                              color: scheme.onSurfaceVariant)),
                                     ],
                                   ),
                                 ),
-                                const SizedBox(width: 12),
+                                const SizedBox(width: AppSpacing.sm),
                                 Expanded(
                                   child: TextField(
                                     controller:
@@ -457,78 +619,48 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
       ),
       bottomNavigationBar: Container(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        decoration: const BoxDecoration(
-          color: AppColors.background,
-          border: Border(top: BorderSide(color: AppColors.line)),
+        decoration: BoxDecoration(
+          color: Theme.of(context).brightness == Brightness.dark
+              ? AppColors.darkCard
+              : AppColors.background,
+          border: Border(
+              top: BorderSide(
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? AppColors.darkLine
+                      : AppColors.line)),
         ),
-        child: Row(
-          children: [
-            Expanded(
-              flex: 2,
-              child: ElevatedButton.icon(
-                icon: const Icon(Icons.security_update_good),
-                onPressed: reasonReady ? _submit : null,
-                label: const Text('Apply price'),
+        child: SafeArea(
+          top: false,
+          child: Row(
+            children: [
+              Expanded(
+                flex: 2,
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.security_update_good),
+                  onPressed: reasonReady ? _submit : null,
+                  label: const Text('Apply price'),
+                ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: OutlinedButton(
-                onPressed: _handleBack,
-                child: const Text('Cancel'),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _handleBack,
+                  child: const Text('Cancel'),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _buildRestrictedAccess() {
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          tooltip: 'Back',
-          onPressed: widget.onBack,
-        ),
-        title: const Text('Fuel Price Authorization',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-      ),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.lock_outline, size: 64, color: AppColors.muted),
-              const SizedBox(height: 16),
-              const Text(
-                'Restricted — director access required',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.ink),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Central retail price governance is limited to the Director role.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, color: AppColors.muted),
-              ),
-              const SizedBox(height: 20),
-              OutlinedButton.icon(
-                onPressed: widget.onBack,
-                icon: const Icon(Icons.arrow_back),
-                label: const Text('Back'),
-                style:
-                    OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
-              ),
-            ],
-          ),
-        ),
-      ),
+    return RestrictedAccessView(
+      title: 'Fuel prices',
+      message:
+          'Central retail price governance is limited to the Director role.',
+      onBack: widget.onBack,
     );
   }
 }

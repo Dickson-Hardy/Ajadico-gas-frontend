@@ -12,6 +12,25 @@ import 'package:ajadico_gas/features/auth/device_mode_preferences.dart';
 import 'package:ajadico_gas/features/auth/login_screen.dart';
 
 void main() {
+  test('login typography has explicit readable foregrounds in both themes', () {
+    for (final theme in [AppTheme.lightTheme, AppTheme.darkTheme]) {
+      for (final style in [
+        theme.textTheme.headlineMedium,
+        theme.textTheme.titleLarge,
+        theme.textTheme.titleMedium,
+        theme.textTheme.bodyMedium,
+        theme.appBarTheme.titleTextStyle
+      ]) {
+        expect(style!.color, theme.colorScheme.onSurface);
+        final bright = style.color!.computeLuminance();
+        final surface = theme.colorScheme.surface.computeLuminance();
+        final contrast = bright > surface
+            ? (bright + .05) / (surface + .05)
+            : (surface + .05) / (bright + .05);
+        expect(contrast, greaterThanOrEqualTo(4.5));
+      }
+    }
+  });
   testWidgets('remembered device modes, forms, keypad, recovery and layouts',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -84,43 +103,54 @@ void main() {
     }
 
     await mount(const Size(390, 844));
-    expect(find.text('How will you use this device?'), findsOneWidget);
+    expect(find.text('Choose a sign-in method'), findsOneWidget);
     expect(
         tester
             .widget<FilledButton>(find.widgetWithText(FilledButton, 'Continue'))
             .onPressed,
         isNull);
     await capture('01-device-setup');
-    await tap(find.text('Personal device'));
+    await tap(find.text('Management'));
     await tap(find.widgetWithText(FilledButton, 'Continue'));
-    expect(find.text('Your management workspace, on your device.'),
-        findsOneWidget);
+    expect(find.text('Management sign-in'), findsOneWidget);
     expect(find.byKey(const ValueKey('pin-key-1')), findsNothing);
     expect(
         find.text('Shared device · Sign out after your shift.'), findsNothing);
     await capture('02-management-phone');
     expect(find.byKey(const ValueKey('login-pin')), findsNothing);
-    await tap(find.widgetWithText(FilledButton, 'Send sign-in code'));
-    expect(find.text('Enter your invited email.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('login-password')), findsOneWidget);
+    await tap(find.widgetWithText(FilledButton, 'Sign in'));
+    expect(find.text('Enter your work email.'), findsOneWidget);
     expect(find.text('Work email'), findsOneWidget);
     await tester.enterText(
         find.byKey(const ValueKey('login-identity')), 'manager@company.test');
-    await tap(find.widgetWithText(FilledButton, 'Send sign-in code'));
+    await tap(find.widgetWithText(FilledButton, 'Sign in'));
+    expect(find.text('Enter your password.'), findsOneWidget);
+    await tester.enterText(
+        find.byKey(const ValueKey('login-password')), 'secret123');
+    await tap(find.widgetWithText(FilledButton, 'Sign in'));
     expect(find.text('Connect to the configured service to sign in.'),
         findsOneWidget);
     await tap(find.text('Need access help?'));
     expect(find.textContaining('There is no default password or master PIN.'),
         findsOneWidget);
     await tap(find.text('Close'));
-    await tap(find.text('Change device mode'));
-    expect(find.text('Change device mode?'), findsOneWidget);
-    await tap(find.text('Change mode'));
-    await tap(find.text('Keep current mode'));
+    // Both methods are available directly, and switching clears entered identity.
+    await tap(find.text('Staff PIN'));
+    expect(find.text('Sign in with your PIN'), findsOneWidget);
+    expect(find.textContaining('For attendants, cashiers and branch managers.'),
+        findsOneWidget);
+    expect(
+        tester
+            .widget<TextFormField>(find.byKey(const ValueKey('login-identity')))
+            .controller!
+            .text,
+        isEmpty);
+    await tap(find.text('Management'));
     expect(find.byKey(const ValueKey('login-pin')), findsNothing);
 
     await mount(const Size(390, 844));
-    expect(find.text('Your management workspace, on your device.'),
-        findsOneWidget);
+    expect(find.text('Management sign-in'), findsOneWidget);
     final saved = DeviceModePreferences();
     await saved.load();
     expect(saved.mode, DeviceMode.personal);
@@ -141,17 +171,14 @@ void main() {
     tester.view.viewInsets = const FakeViewPadding(bottom: 300);
     await tester.pumpAndSettle();
     await tester
-        .ensureVisible(find.widgetWithText(FilledButton, 'Send sign-in code'));
+        .ensureVisible(find.widgetWithText(FilledButton, 'Sign in'));
     expect(tester.takeException(), isNull);
     tester.view.resetViewInsets();
 
-    await tap(find.text('Change device mode'));
-    await tap(find.text('Change mode'));
-    await tap(find.text('Station tablet'));
-    await tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tap(find.text('Staff PIN'));
     expect(find.text('No station configured'), findsOneWidget);
-    expect(find.text('Staff sign-in'), findsOneWidget);
-    for (final digit in ['1', '2', '3', '4', '5', '6', '7']) {
+    expect(find.text('Sign in with your PIN'), findsOneWidget);
+    for (final digit in ['1', '2', '3', '4', '5', '6', '7', '8', '9']) {
       await tap(find.byKey(ValueKey('pin-key-$digit')));
     }
     expect(
@@ -159,14 +186,14 @@ void main() {
             .widget<TextFormField>(find.byKey(const ValueKey('login-pin')))
             .controller!
             .text,
-        '123456');
+        '12345678');
     await tap(find.byKey(const ValueKey('pin-key-Backspace')));
     expect(
         tester
             .widget<TextFormField>(find.byKey(const ValueKey('login-pin')))
             .controller!
             .text,
-        '12345');
+        '1234567');
     await tap(find.byKey(const ValueKey('pin-key-Clear')));
     expect(
         tester

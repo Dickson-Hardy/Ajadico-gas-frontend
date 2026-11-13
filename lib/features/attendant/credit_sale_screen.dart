@@ -1,3 +1,7 @@
+import '../../core/widgets/workspace_app_bar.dart';
+import '../../core/widgets/operational_layout.dart';
+import '../../core/widgets/operational_form_scaffold.dart';
+import '../../core/offline/offline_sync_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/constants/app_colors.dart';
@@ -8,12 +12,23 @@ import '../../core/widgets/evidence_photo_picker.dart';
 import '../../core/widgets/forecourt_sync_bar.dart';
 import '../../models/credit_customer.dart';
 import '../../state/station_app_state.dart';
+import '../../core/widgets/discard_changes_dialog.dart';
+import '../../core/widgets/step_card.dart';
+import '../../core/theme/app_spacing.dart';
 
 class CreditSaleScreen extends StatefulWidget {
   final VoidCallback onBack;
   final VoidCallback onSuccess;
 
-  const CreditSaleScreen({
+  CreditSaleScreen({
+    super.key,
+    required this.onBack,
+    VoidCallback? onSuccess,
+    VoidCallback? onSubmitSuccess,
+  }) : onSuccess = onSuccess ?? onSubmitSuccess ?? onBack;
+
+  // Constructor alias for backward compatibility
+  const CreditSaleScreen.compat({
     super.key,
     required this.onBack,
     required this.onSuccess,
@@ -26,6 +41,8 @@ class CreditSaleScreen extends StatefulWidget {
 class _CreditSaleScreenState extends State<CreditSaleScreen>
     with UnsavedWorkAware {
   final state = StationAppState.instance;
+  bool _evidenceCommitted = false;
+  final _evidenceOwner = OfflineSyncService.instance.captureOwner;
 
   CreditCustomer? _selectedCustomer;
   int? _selectedNozzleNumber;
@@ -51,7 +68,8 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
     return state.nozzles.first.pricePerLitre;
   }
 
-  double get _litres => double.tryParse(_litresController.text.trim()) ?? 0.0;
+  double get _litres =>
+      double.tryParse(_litresController.text.replaceAll(',', '').trim()) ?? 0.0;
   double get _totalAmount => _litres * _currentPrice;
 
   String get _selectedNozzleLabel {
@@ -77,6 +95,10 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
 
   @override
   void dispose() {
+    if (!_evidenceCommitted) {
+      CameraCompressionService.instance
+          .discardDraftEvidence(_requisitionPhotos, _evidenceOwner);
+    }
     ShellBackGuard.unregister(this);
     _litresController.dispose();
     _vehicleController.dispose();
@@ -84,37 +106,18 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
     super.dispose();
   }
 
-  void _handleBack() {
+  Future<void> _handleBack() async {
     if (!hasUnsavedWork) {
       widget.onBack();
       return;
     }
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Discard unsaved changes?'),
-        content: const Text(
+    final discard = await confirmDiscardChanges(
+      context,
+      title: 'Discard unsaved changes?',
+      message:
           'This credit sale has entries that have not been recorded. Leaving now discards them.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Keep Editing'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              widget.onBack();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.bad,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Discard'),
-          ),
-        ],
-      ),
     );
+    if (discard && mounted) widget.onBack();
   }
 
   bool _validate() {
@@ -148,19 +151,25 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'This debits ${customer.name}\'s ledger and counts toward your shift remittance.',
+              'This debits ${customer.name}\'s ledger and counts toward your shift remittance upon manager verification.',
               style: TextStyle(
                   fontSize: 14,
                   color: Theme.of(context).colorScheme.onSurfaceVariant),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: AppSpacing.sm),
             _buildSummaryLine('Customer', customer.name),
             _buildSummaryLine('Pump', _selectedNozzleLabel),
             _buildSummaryLine(
                 'Litres', CurrencyFormatter.formatLitres(_litres)),
             _buildSummaryLine(
-                'Total', CurrencyFormatter.formatNaira(_totalAmount)),
-            _buildSummaryLine('Vehicle plate', _vehicleController.text.trim()),
+                'Price', '${CurrencyFormatter.formatNaira(_currentPrice)}/L'),
+            _buildSummaryLine('Vehicle', _vehicleController.text.trim()),
+            if (_driverController.text.trim().isNotEmpty)
+              _buildSummaryLine('Driver', _driverController.text.trim()),
+            const Divider(height: 18),
+            _buildSummaryLine(
+                'Total Amount', CurrencyFormatter.formatNaira(_totalAmount),
+                isTotal: true),
           ],
         ),
         actions: [
@@ -171,89 +180,86 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
           ElevatedButton(
             onPressed: () {
               Navigator.pop(ctx);
-              _submit();
+              _recordCreditSale();
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.primary,
-              foregroundColor: Colors.white,
+              foregroundColor: Theme.of(ctx).colorScheme.onPrimary,
             ),
-            child: const Text('Confirm & debit customer'),
+            child: const Text('Confirm & Record'),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildSummaryLine(String label, String value) {
+  Widget _buildSummaryLine(String label, String value, {bool isTotal = false}) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(vertical: 3),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          SizedBox(
-            width: 110,
-            child: Text(
-              label,
-              style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant),
-            ),
-          ),
           Expanded(
-            child: Text(
-              value,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: Theme.of(context).colorScheme.onSurface,
-              ),
-            ),
+            child: Text(label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: isTotal ? 15 : 13,
+                    fontWeight: isTotal ? FontWeight.bold : FontWeight.w500)),
           ),
+          const SizedBox(width: AppSpacing.xs),
+          Text(value,
+              style: TextStyle(
+                  fontSize: isTotal ? 16 : 13,
+                  fontWeight: FontWeight.bold,
+                  color: isTotal ? AppColors.primary : null)),
         ],
       ),
     );
   }
 
-  void _submit() {
-    if (!_validate()) return;
-    if (state.nozzles.isEmpty) return;
-
+  Future<void> _recordCreditSale() async {
     setState(() => _isSubmitting = true);
     try {
+      final nozzle = state.nozzles.firstWhere(
+        (n) => n.nozzleNumber == _selectedNozzleNumber,
+        orElse: () => state.nozzles.first,
+      );
+
       final photoUrls = _requisitionPhotos
-          .map((p) => p.remoteStorageUrl)
-          .whereType<String>()
+          .map((p) => p.remoteStorageUrl ?? p.fileName)
           .toList();
 
       state.recordCreditSale(
         customerId: _selectedCustomer!.id,
-        nozzleNumber: _selectedNozzleNumber!,
+        nozzleNumber: nozzle.nozzleNumber,
         litres: _litres,
         vehiclePlate: _vehicleController.text.trim(),
-        driverName: _driverController.text.trim(),
+        driverName: _driverController.text.trim().isEmpty
+            ? 'Driver'
+            : _driverController.text.trim(),
         evidencePhotos: photoUrls,
       );
+
+      _dirty = false;
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: AppColors.ok,
           behavior: SnackBarBehavior.floating,
           content: Text(
-            'Credit sale of ${CurrencyFormatter.formatNaira(_totalAmount)} logged for ${_selectedCustomer!.name}!',
+            'Credit sale for ${_selectedCustomer!.name} (${CurrencyFormatter.formatNaira(_totalAmount)}) saved locally; queued for manager review.',
           ),
         ),
       );
 
+      _evidenceCommitted = true;
       widget.onSuccess();
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           backgroundColor: AppColors.bad,
           behavior: SnackBarBehavior.floating,
-          content:
-              const Text('Could not record the credit sale. Please try again.'),
+          content: Text('Could not record credit sale. Please try again.'),
         ),
       );
     } finally {
@@ -263,11 +269,20 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
 
   @override
   Widget build(BuildContext context) {
-    final customers = state.creditCustomers;
+    final colors = Theme.of(context).colorScheme;
     final hasNozzles = state.nozzles.isNotEmpty;
+    final customers = state.creditCustomers;
 
-    return Scaffold(
-      appBar: AppBar(
+    return OperationalFormScaffold(
+      stationName: state.currentStationName,
+      taskTitle: 'Credit sale',
+      guidance: const [
+        'Choose the approved customer and the nozzle used.',
+        'Enter the litres and vehicle details.',
+        'Check the amount and attach the required evidence before saving.'
+      ],
+      appBar: WorkspaceAppBar(
+        context: context,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           tooltip: 'Back',
@@ -276,16 +291,13 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Pump Credit Sale Entry',
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const Text('Credit sale',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             Text(
-              '${state.currentUser.displayName} · Authorized Fleet Dispensing',
+              '${state.currentUser.displayName} · Approved credit customers',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant),
+              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
             ),
           ],
         ),
@@ -296,276 +308,239 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
               stationName: '${state.currentStationName} · Forecourt'),
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(AppSpacing.md),
               child: Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 800),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Record credit fuel dispensing',
-                        style: TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold,
-                          color: Theme.of(context).colorScheme.onSurface,
+                      const OperationalPageHeader(
+                          eyebrow: 'YOUR SHIFT',
+                          title: 'Record a credit sale',
+                          description:
+                              'Record fuel sold to an approved credit customer. Keep it separate from cash and electronic payments.'),
+
+                      // Step 1: Customer Selection
+                      StepCard(
+                        stepNumber: 1,
+                        title: 'Select Credit Customer',
+                        subtitle:
+                            'Only pre-approved credit accounts may receive fuel without immediate cash.',
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (customers.isEmpty)
+                              Container(
+                                padding: const EdgeInsets.all(AppSpacing.sm),
+                                decoration: BoxDecoration(
+                                  color: colors.brightness == Brightness.dark
+                                      ? AppColors.darkWarnSurface
+                                      : AppColors.warnSurface,
+                                  borderRadius: AppRadii.controlRadius,
+                                ),
+                                child: Text(
+                                  'No credit customers loaded. Connect online or ask your manager to set up credit accounts.',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      color:
+                                          colors.brightness == Brightness.dark
+                                              ? AppColors.darkWarnInk
+                                              : AppColors.warnInk),
+                                ),
+                              )
+                            else
+                              DropdownButtonFormField<CreditCustomer>(
+                                isExpanded: true,
+                                initialValue: _selectedCustomer,
+                                decoration: InputDecoration(
+                                  labelText: 'Authorized Customer Account *',
+                                  errorText: _customerError,
+                                  border: const OutlineInputBorder(),
+                                ),
+                                items: customers.map((c) {
+                                  return DropdownMenuItem(
+                                    value: c,
+                                    child: Text(
+                                      '${c.name} (Outstanding: ${CurrencyFormatter.formatNaira(c.outstanding)})',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  );
+                                }).toList(),
+                                onChanged: (val) {
+                                  setState(() {
+                                    _selectedCustomer = val;
+                                    _customerError = null;
+                                    _dirty = true;
+                                  });
+                                },
+                              ),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Dispensed on signed requisition. Updates the customer ledger balance and ensures attendant shift remittance reconciles without shortage.',
-                        style: TextStyle(
-                            fontSize: 15,
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant),
-                      ),
-                      const SizedBox(height: 16),
-                      if (!hasNozzles)
-                        Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Center(
-                              child: Column(
-                                children: [
-                                  Icon(Icons.local_gas_station_outlined,
-                                      size: 48,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    'No active pumps assigned to this shift',
-                                    style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface),
+
+                      // Step 2: Pump & Quantity
+                      StepCard(
+                        stepNumber: 2,
+                        title: 'Pump & Litres Dispensed',
+                        subtitle:
+                            'Select the nozzle and enter total volume dispensed from the pump dial.',
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            DropdownButtonFormField<int>(
+                              isExpanded: true,
+                              initialValue: _selectedNozzleNumber,
+                              decoration: const InputDecoration(
+                                labelText: 'Dispenser Pump / Product *',
+                                border: OutlineInputBorder(),
+                              ),
+                              items: state.nozzles.map((n) {
+                                return DropdownMenuItem(
+                                  value: n.nozzleNumber,
+                                  child: Text(
+                                    '${n.label} · ${n.productName} (Tank ${n.tankCode}) · ${CurrencyFormatter.formatNaira(n.pricePerLitre)}/L',
+                                    overflow: TextOverflow.ellipsis,
                                   ),
-                                  const SizedBox(height: 6),
+                                );
+                              }).toList(),
+                              onChanged: (val) {
+                                setState(() {
+                                  _selectedNozzleNumber = val;
+                                  _dirty = true;
+                                });
+                              },
+                            ),
+                            const SizedBox(height: AppSpacing.sm),
+                            TextField(
+                              controller: _litresController,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                      decimal: true),
+                              inputFormatters: [
+                                FilteringTextInputFormatter.allow(
+                                    RegExp(r'[0-9.,]')),
+                              ],
+                              decoration: InputDecoration(
+                                labelText: 'Litres Dispensed *',
+                                hintText: 'e.g. 50.0',
+                                suffixText: 'L',
+                                errorText: _litresError,
+                                border: const OutlineInputBorder(),
+                              ),
+                              onChanged: (_) => setState(() {
+                                _litresError = null;
+                                _dirty = true;
+                              }),
+                            ),
+                            const SizedBox(height: AppSpacing.sm),
+                            Container(
+                              padding: const EdgeInsets.all(AppSpacing.sm),
+                              decoration: BoxDecoration(
+                                color: colors.surfaceContainerLow,
+                                borderRadius: AppRadii.controlRadius,
+                                border:
+                                    Border.all(color: colors.outlineVariant),
+                              ),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'Calculated Credit Sale Value',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: AppSpacing.xs),
                                   Text(
-                                    'Please contact your station manager or setup pumps in Admin settings.',
-                                    textAlign: TextAlign.center,
+                                    CurrencyFormatter.formatNaira(_totalAmount),
                                     style: TextStyle(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant,
-                                        fontSize: 14),
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.bold,
+                                      color: colors.primary,
+                                    ),
                                   ),
                                 ],
                               ),
                             ),
-                          ),
-                        )
-                      else
-                        Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('Authorized Credit Customer *',
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant)),
-                                const SizedBox(height: 6),
-                                DropdownButtonFormField<CreditCustomer>(
-                                  initialValue: _selectedCustomer,
-                                  isExpanded: true,
-                                  hint: const Text('Select customer'),
-                                  items: customers.map((c) {
-                                    return DropdownMenuItem(
-                                      value: c,
-                                      child: Text(
-                                        '${c.name} (Debt: ${CurrencyFormatter.formatNaira(c.outstanding)})',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    );
-                                  }).toList(),
-                                  onChanged: (val) {
-                                    setState(() {
-                                      _selectedCustomer = val;
-                                      _customerError = null;
-                                      _dirty = true;
-                                    });
-                                  },
-                                ),
-                                if (_customerError != null) ...[
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    _customerError!,
-                                    style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppColors.bad),
-                                  ),
-                                ],
-                                const SizedBox(height: 16),
-                                Text('Pump',
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant)),
-                                const SizedBox(height: 6),
-                                DropdownButtonFormField<int>(
-                                  initialValue: _selectedNozzleNumber,
-                                  isExpanded: true,
-                                  items: state.nozzles.map((n) {
-                                    return DropdownMenuItem(
-                                      value: n.nozzleNumber,
-                                      child: Text(
-                                        '${n.label} · ${n.productName} (${CurrencyFormatter.formatNaira(n.pricePerLitre)})',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    );
-                                  }).toList(),
-                                  onChanged: (v) => setState(() {
-                                    _selectedNozzleNumber = v;
-                                    _dirty = true;
-                                  }),
-                                ),
-                                const SizedBox(height: 16),
-                                Text('Litres Dispensed *',
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface,
-                                        fontWeight: FontWeight.bold)),
-                                const SizedBox(height: 6),
-                                TextField(
-                                  controller: _litresController,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                          decimal: true),
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.allow(
-                                        RegExp(r'[0-9.,]'))
-                                  ],
-                                  decoration: InputDecoration(
-                                    hintText: 'e.g. 100.0',
-                                    suffixText: 'L',
-                                    errorText: _litresError,
-                                    errorMaxLines: 2,
-                                  ),
-                                  onChanged: (_) => setState(() {
-                                    _litresError = null;
-                                    _dirty = true;
-                                  }),
-                                ),
-                                const SizedBox(height: 16),
-                                Text('Vehicle Number Plate *',
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant)),
-                                const SizedBox(height: 6),
-                                TextField(
-                                  controller: _vehicleController,
-                                  decoration: InputDecoration(
-                                    hintText: 'e.g. KSF-821-XA',
-                                    errorText: _vehicleError,
-                                  ),
-                                  onChanged: (_) => setState(() {
-                                    _vehicleError = null;
-                                    _dirty = true;
-                                  }),
-                                ),
-                                const SizedBox(height: 16),
-                                Text('Driver Name',
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant)),
-                                const SizedBox(height: 6),
-                                TextField(
-                                  controller: _driverController,
-                                  decoration: const InputDecoration(
-                                      hintText: 'Driver name'),
-                                  onChanged: (_) =>
-                                      setState(() => _dirty = true),
-                                ),
-                                const SizedBox(height: 16),
-                                EvidencePhotoPicker(
-                                  title: 'Signed Customer Requisition Slip',
-                                  photoType: 'requisition',
-                                  stationName: state.currentStationName,
-                                  staffName: state.currentUser.displayName,
-                                  bucketName: 'credit-requisitions',
-                                  maxPhotos: 1,
-                                  onPhotosChanged: (photos) {
-                                    setState(() {
-                                      _requisitionPhotos = photos;
-                                      _requisitionUploaded = photos.isNotEmpty;
-                                      _photoError = null;
-                                      _dirty = true;
-                                    });
-                                  },
-                                ),
-                                if (_photoError != null) ...[
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    _photoError!,
-                                    style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppColors.bad),
-                                  ),
-                                ],
-                                if (!_requisitionUploaded &&
-                                    _photoError == null) ...[
-                                  const SizedBox(height: 6),
-                                  const Text(
-                                    'The signed requisition photo is required before this sale can be recorded.',
-                                    style: const TextStyle(
-                                        fontSize: 12, color: AppColors.warnInk),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
+                          ],
                         ),
-                      if (hasNozzles)
-                        Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    'Total Credit Value',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.bold,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Text(
-                                  CurrencyFormatter.formatNaira(_totalAmount),
-                                  style: TextStyle(
-                                    fontSize: 26,
-                                    fontWeight: FontWeight.bold,
-                                    color:
-                                        Theme.of(context).colorScheme.onSurface,
-                                  ),
-                                ),
-                              ],
+                      ),
+
+                      // Step 3: Vehicle, Driver & Requisition Proof
+                      StepCard(
+                        stepNumber: 3,
+                        title: 'Vehicle & Signed Requisition',
+                        subtitle:
+                            'Enter vehicle plate and photograph the physical customer requisition slip.',
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            TextField(
+                              controller: _vehicleController,
+                              decoration: InputDecoration(
+                                labelText:
+                                    'Vehicle Registration Plate Number *',
+                                hintText: 'e.g. LAG-923-AA',
+                                errorText: _vehicleError,
+                                border: const OutlineInputBorder(),
+                              ),
+                              onChanged: (_) => setState(() {
+                                _vehicleError = null;
+                                _dirty = true;
+                              }),
                             ),
-                          ),
+                            const SizedBox(height: AppSpacing.sm),
+                            TextField(
+                              controller: _driverController,
+                              decoration: const InputDecoration(
+                                labelText: 'Driver Name (Optional)',
+                                hintText: 'e.g. John Okon',
+                                border: OutlineInputBorder(),
+                              ),
+                              onChanged: (_) => setState(() => _dirty = true),
+                            ),
+                            const SizedBox(height: 14),
+                            EvidencePhotoPicker(
+                              title: 'Signed Requisition Slip *',
+                              subtitle:
+                                  'A photo of the physically signed customer purchase order is mandatory.',
+                              photoType: 'credit',
+                              stationName: state.currentStationName,
+                              staffName: state.currentUser.displayName,
+                              bucketName: 'credit-requisitions',
+                              maxPhotos: 1,
+                              onPhotosChanged: (photos) {
+                                setState(() {
+                                  _requisitionPhotos = photos;
+                                  _requisitionUploaded = photos.isNotEmpty;
+                                  _photoError = null;
+                                  _dirty = true;
+                                });
+                              },
+                            ),
+                            if (_photoError != null) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                _photoError!,
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.brightness == Brightness.dark
+                                        ? AppColors.darkBadInk
+                                        : AppColors.bad),
+                              ),
+                            ],
+                          ],
                         ),
+                      ),
+
+                      const SizedBox(height: AppSpacing.md),
                     ],
                   ),
                 ),
@@ -577,41 +552,58 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
       bottomNavigationBar: Container(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceContainerLow,
-          border: Border(
-              top: BorderSide(
-                  color: Theme.of(context).colorScheme.outlineVariant)),
+          color: colors.surfaceContainerLow,
+          border: Border(top: BorderSide(color: colors.outlineVariant)),
         ),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Expanded(
-              flex: 2,
-              child: ElevatedButton.icon(
-                icon: _isSubmitting
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: const CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.white),
-                      )
-                    : const Icon(Icons.check),
-                onPressed:
-                    (_isSubmitting || !hasNozzles || !_requisitionUploaded)
-                        ? null
-                        : _showConfirmation,
-                label: Text(
-                  _isSubmitting
-                      ? 'Logging Credit Dispensing...'
-                      : 'Confirm credit sale & debit customer',
+            if (!_isSubmitting && (!hasNozzles || !_requisitionUploaded))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8, top: 4),
+                child: Text(
+                  !hasNozzles
+                      ? 'No pumps are configured for this shift. Ask your manager to assign pumps.'
+                      : 'Attach the signed requisition slip photo to enable confirmation.',
+                  textAlign: TextAlign.center,
+                  style:
+                      TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: OutlinedButton(
-                onPressed: _handleBack,
-                child: const Text('Cancel'),
-              ),
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: ElevatedButton.icon(
+                    icon: _isSubmitting
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: colors.onPrimary),
+                          )
+                        : const Icon(Icons.check),
+                    onPressed:
+                        (_isSubmitting || !hasNozzles || !_requisitionUploaded)
+                            ? null
+                            : () {
+                                if (_validate()) _showConfirmation();
+                              },
+                    label: Text(
+                      _isSubmitting
+                          ? 'Logging Credit Dispensing...'
+                          : 'Confirm credit sale & debit customer',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _handleBack,
+                    child: const Text('Cancel'),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

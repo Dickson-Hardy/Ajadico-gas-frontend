@@ -2,21 +2,22 @@ import 'package:flutter/material.dart';
 
 /// Central typography system for Ajadico Energy.
 ///
-/// Uses the platform typeface and tabular figures for financial and fuel
-/// readings, without requiring fonts to be fetched while the app runs.
+/// Refined with modern SaaS / FinTech proportions (Inter / SF Pro aesthetic),
+/// negative letter spacing on titles and tabular numerals for financial precision.
 class AppTypography {
   // Brand & page headings
   static TextStyle heading({
     double fontSize = 24,
     FontWeight fontWeight = FontWeight.w700,
     Color? color,
-    double letterSpacing = -0.5,
+    double letterSpacing = -0.7,
   }) {
     return TextStyle(
       fontSize: fontSize,
       fontWeight: fontWeight,
       color: color,
       letterSpacing: letterSpacing,
+      height: 1.25,
     );
   }
 
@@ -25,13 +26,14 @@ class AppTypography {
     double fontSize = 16,
     FontWeight fontWeight = FontWeight.w600,
     Color? color,
-    double letterSpacing = -0.2,
+    double letterSpacing = -0.3,
   }) {
     return TextStyle(
       fontSize: fontSize,
       fontWeight: fontWeight,
       color: color,
       letterSpacing: letterSpacing,
+      height: 1.35,
     );
   }
 
@@ -40,13 +42,14 @@ class AppTypography {
     double fontSize = 14,
     FontWeight fontWeight = FontWeight.w400,
     Color? color,
-    double height = 1.4,
+    double height = 1.45,
   }) {
     return TextStyle(
       fontSize: fontSize,
       fontWeight: fontWeight,
       color: color,
       height: height,
+      letterSpacing: -0.05,
     );
   }
 
@@ -55,7 +58,7 @@ class AppTypography {
     double fontSize = 12,
     FontWeight fontWeight = FontWeight.w600,
     Color? color,
-    double letterSpacing = 0.2,
+    double letterSpacing = 0.05,
   }) {
     return TextStyle(
       fontSize: fontSize,
@@ -92,7 +95,7 @@ class AppTypography {
       fontSize: fontSize,
       fontWeight: fontWeight,
       color: color,
-      letterSpacing: -1.0,
+      letterSpacing: -1.2,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
   }

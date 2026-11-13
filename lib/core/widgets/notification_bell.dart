@@ -3,6 +3,8 @@ import '../constants/app_colors.dart';
 import '../notifications/forecourt_notification.dart';
 import '../notifications/notification_service.dart';
 import '../../models/user_profile.dart';
+import '../theme/app_spacing.dart';
+import 'tactile_bounce.dart';
 
 /// Notification Bell with unread counter and interactive drawer
 class NotificationBell extends StatelessWidget {
@@ -24,15 +26,22 @@ class NotificationBell extends StatelessWidget {
       builder: (context, _) {
         final unreadCount = notifService.unreadCountForRole(currentRole);
 
-        return IconButton(
-          icon: Badge(
-            isLabelVisible: unreadCount > 0,
-            label: Text('$unreadCount'),
-            backgroundColor: AppColors.bad,
-            child: const Icon(Icons.notifications_outlined, color: Colors.white, size: 22),
+        return TactileBounce(
+          onTap: () => _showNotificationSheet(context),
+          child: IconButton(
+            icon: Badge(
+              isLabelVisible: unreadCount > 0,
+              label: Text('$unreadCount'),
+              backgroundColor: AppColors.bad,
+              child: Icon(
+                Icons.notifications_outlined,
+                color: Theme.of(context).colorScheme.onSurface,
+                size: 22,
+              ),
+            ),
+            tooltip: 'Forecourt Alerts ($unreadCount unread)',
+            onPressed: () => _showNotificationSheet(context),
           ),
-          tooltip: 'Forecourt Alerts ($unreadCount unread)',
-          onPressed: () => _showNotificationSheet(context),
         );
       },
     );
@@ -44,7 +53,7 @@ class NotificationBell extends StatelessWidget {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.cardSurface,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -53,6 +62,8 @@ class NotificationBell extends StatelessWidget {
           builder: (ctx, setSheetState) {
             final list = notifService.notificationsForRole(currentRole);
             final unreadTotal = notifService.unreadCountForRole(currentRole);
+            final scheme = Theme.of(ctx).colorScheme;
+            final dark = Theme.of(ctx).brightness == Brightness.dark;
 
             return DraggableScrollableSheet(
               initialChildSize: 0.7,
@@ -72,18 +83,18 @@ class NotificationBell extends StatelessWidget {
                             child: Row(
                               children: [
                                 const Icon(Icons.notifications_active, color: AppColors.primary, size: 22),
-                                const SizedBox(width: 8),
-                                const Text(
+                                const SizedBox(width: AppSpacing.xs),
+                                Text(
                                   'Forecourt Alerts',
-                                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.ink),
+                                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: scheme.onSurface),
                                 ),
                                 if (unreadTotal > 0) ...[
-                                  const SizedBox(width: 8),
+                                  const SizedBox(width: AppSpacing.xs),
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                     decoration: BoxDecoration(
                                       color: AppColors.bad,
-                                      borderRadius: BorderRadius.circular(10),
+                                      borderRadius: AppRadii.dialogRadius,
                                     ),
                                     child: Text(
                                       '$unreadTotal new',
@@ -94,7 +105,7 @@ class NotificationBell extends StatelessWidget {
                               ],
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: AppSpacing.xs),
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -115,24 +126,24 @@ class NotificationBell extends StatelessWidget {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: AppSpacing.sm),
 
                       if (list.isEmpty)
-                        const Expanded(
+                        Expanded(
                           child: Center(
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Icon(Icons.check_circle_outline, size: 48, color: AppColors.emerald),
-                                SizedBox(height: 12),
+                                Icon(Icons.check_circle_outline, size: 48, color: scheme.primary),
+                                const SizedBox(height: AppSpacing.sm),
                                 Text(
                                   'All caught up!',
-                                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppColors.ink),
+                                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: scheme.onSurface),
                                 ),
-                                SizedBox(height: 4),
+                                const SizedBox(height: 4),
                                 Text(
                                   'No pending operational alerts for your role.',
-                                  style: TextStyle(fontSize: 13, color: AppColors.slate),
+                                  style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
                                 ),
                               ],
                             ),
@@ -143,7 +154,7 @@ class NotificationBell extends StatelessWidget {
                           child: ListView.separated(
                             controller: scrollController,
                             itemCount: list.length,
-                            separatorBuilder: (context, index) => const Divider(height: 1, color: AppColors.border),
+                            separatorBuilder: (context, index) => Divider(height: 1, color: scheme.outlineVariant),
                             itemBuilder: (context, index) {
                               final notif = list[index];
 
@@ -158,13 +169,15 @@ class NotificationBell extends StatelessWidget {
                                 },
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-                                  color: notif.isRead ? Colors.transparent : AppColors.primary.withValues(alpha: 0.04),
+                                  color: notif.isRead
+                                      ? Colors.transparent
+                                      : scheme.primary.withValues(alpha: dark ? 0.08 : 0.04),
                                   child: Row(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       // Type Icon
-                                      _buildTypeAvatar(notif.type),
-                                      const SizedBox(width: 12),
+                                      _buildTypeAvatar(context, notif.type),
+                                      const SizedBox(width: AppSpacing.sm),
 
                                       // Content
                                       Expanded(
@@ -180,21 +193,21 @@ class NotificationBell extends StatelessWidget {
                                                     style: TextStyle(
                                                       fontSize: 14,
                                                       fontWeight: notif.isRead ? FontWeight.w600 : FontWeight.w800,
-                                                      color: AppColors.ink,
+                                                      color: scheme.onSurface,
                                                     ),
                                                   ),
                                                 ),
-                                                const SizedBox(width: 8),
+                                                const SizedBox(width: AppSpacing.xs),
                                                 Text(
                                                   notif.timeAgo,
-                                                  style: const TextStyle(fontSize: 12, color: AppColors.slate),
+                                                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                                                 ),
                                               ],
                                             ),
                                             const SizedBox(height: 4),
                                             Text(
                                               notif.message,
-                                              style: const TextStyle(fontSize: 13, color: AppColors.slate),
+                                              style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
                                             ),
                                             const SizedBox(height: 6),
                                             Wrap(
@@ -206,18 +219,18 @@ class NotificationBell extends StatelessWidget {
                                                   Container(
                                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                                     decoration: BoxDecoration(
-                                                      color: AppColors.ink.withValues(alpha: 0.06),
-                                                      borderRadius: BorderRadius.circular(4),
+                                                      color: scheme.onSurface.withValues(alpha: 0.06),
+                                                      borderRadius: AppRadii.badgeRadius,
                                                     ),
                                                     child: Text(
                                                       notif.targetRole!.name.toUpperCase(),
-                                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.ink),
+                                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: scheme.onSurface),
                                                     ),
                                                   ),
                                                 if (notif.actionRouteName != null)
                                                   Text(
                                                     'Tap to view ${_friendlyRouteName(notif.actionRouteName!)} →',
-                                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primary),
+                                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: scheme.primary),
                                                   ),
                                               ],
                                             ),
@@ -250,30 +263,31 @@ class NotificationBell extends StatelessWidget {
     return words.map((w) => '${w[0].toUpperCase()}${w.substring(1)}').join(' ');
   }
 
-  Widget _buildTypeAvatar(NotificationType type) {
+  Widget _buildTypeAvatar(BuildContext context, NotificationType type) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
     Color bg;
     Color iconColor;
     IconData icon;
 
     switch (type) {
       case NotificationType.critical:
-        bg = AppColors.lightCherry;
-        iconColor = AppColors.bad;
+        bg = dark ? AppColors.darkBadSurface : AppColors.lightCherry;
+        iconColor = dark ? AppColors.darkBadInk : AppColors.bad;
         icon = Icons.error_outline;
         break;
       case NotificationType.warning:
-        bg = AppColors.warnSurface;
-        iconColor = AppColors.amber;
+        bg = dark ? AppColors.darkWarnSurface : AppColors.warnSurface;
+        iconColor = dark ? AppColors.darkWarnInk : AppColors.warnInk;
         icon = Icons.warning_amber_rounded;
         break;
       case NotificationType.success:
-        bg = AppColors.lightEmerald;
-        iconColor = AppColors.okInk;
+        bg = dark ? AppColors.darkOkSurface : AppColors.lightEmerald;
+        iconColor = dark ? AppColors.darkOkInk : AppColors.okInk;
         icon = Icons.check_circle_outline;
         break;
       case NotificationType.info:
-        bg = AppColors.lightBackground;
-        iconColor = AppColors.bank;
+        bg = dark ? AppColors.darkInput : AppColors.lightBackground;
+        iconColor = dark ? AppColors.darkBankInk : AppColors.bank;
         icon = Icons.info_outline;
         break;
     }

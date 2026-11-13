@@ -4,6 +4,8 @@ import '../../models/operations_policy.dart';
 import '../../models/user_profile.dart';
 import '../../state/station_app_state.dart';
 import '../utils/currency_formatter.dart';
+import 'discard_changes_dialog.dart';
+import '../theme/app_spacing.dart';
 
 class OperationsPolicySetupCard extends StatelessWidget {
   const OperationsPolicySetupCard({super.key, this.onChanged});
@@ -20,10 +22,10 @@ class OperationsPolicySetupCard extends StatelessWidget {
                 children: [
                   Text('Company approval policy',
                       style: Theme.of(context).textTheme.titleMedium),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppSpacing.xs),
                   const Text(
                       'Company-wide expense limits and categories. Only a verified director can change these settings.'),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: AppSpacing.sm),
                   if (policy == null)
                     const Text(
                         'Not configured. Expense approvals stay disabled until Setup is saved.')
@@ -32,14 +34,14 @@ class OperationsPolicySetupCard extends StatelessWidget {
                         'Cashier limit: ${CurrencyFormatter.formatNaira(policy.cashierApprovalLimit, includeDecimals: true)}'),
                     Text(
                         'Manager limit: ${CurrencyFormatter.formatNaira(policy.managerApprovalLimit, includeDecimals: true)}'),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppSpacing.xs),
                     Wrap(spacing: 8, runSpacing: 8, children: [
                       for (final category in policy.expenseCategories)
                         Chip(label: Text(category))
                     ]),
                     Text('Policy revision ${policy.revision}'),
                   ],
-                  const SizedBox(height: 12),
+                  const SizedBox(height: AppSpacing.sm),
                   OutlinedButton.icon(
                       icon: const Icon(Icons.rule_outlined),
                       label: Text(policy == null
@@ -98,19 +100,11 @@ class _PolicyEditorState extends State<_PolicyEditor> {
   Future<void> close() async {
     if (saving) return;
     if (dirty) {
-      final discard = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-                  title: const Text('Discard policy changes?'),
-                  content: const Text('These settings have not been saved.'),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.pop(ctx, false),
-                        child: const Text('Keep editing')),
-                    TextButton(
-                        onPressed: () => Navigator.pop(ctx, true),
-                        child: const Text('Discard'))
-                  ]));
+      final discard = await confirmDiscardChanges(
+        context,
+        title: 'Discard policy changes?',
+        message: 'These settings have not been saved.',
+      );
       if (discard != true || !mounted) return;
     }
     if (mounted) Navigator.of(context).pop();
@@ -170,7 +164,9 @@ class _PolicyEditorState extends State<_PolicyEditor> {
         child: AlertDialog(
           title: const Text('Company approval policy'),
           content: SizedBox(
-              width: 480,
+              width: MediaQuery.sizeOf(context).width < 560
+                  ? double.infinity
+                  : 480,
               child: SingleChildScrollView(
                   child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -178,7 +174,7 @@ class _PolicyEditorState extends State<_PolicyEditor> {
                       children: [
                     const Text(
                         'Changes apply to all stations. No amounts are preset.'),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppSpacing.md),
                     TextField(
                         controller: cashier,
                         enabled: !saving,
@@ -190,8 +186,8 @@ class _PolicyEditorState extends State<_PolicyEditor> {
                         ],
                         decoration: const InputDecoration(
                             labelText: 'Cashier approval limit',
-                            prefixText: '₦ ')),
-                    const SizedBox(height: 16),
+                            prefixText: CurrencyFormatter.nairaSymbol)),
+                    const SizedBox(height: AppSpacing.md),
                     TextField(
                         controller: manager,
                         enabled: !saving,
@@ -203,8 +199,8 @@ class _PolicyEditorState extends State<_PolicyEditor> {
                         ],
                         decoration: const InputDecoration(
                             labelText: 'Manager approval limit',
-                            prefixText: '₦ ')),
-                    const SizedBox(height: 16),
+                            prefixText: CurrencyFormatter.nairaSymbol)),
+                    const SizedBox(height: AppSpacing.md),
                     TextField(
                         controller: categories,
                         enabled: !saving,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'ajadico_logo.dart';
+import '../theme/app_spacing.dart';
 
 /// Persistent, responsive navigation around the existing operational screens.
 class WorkspaceDestination {
@@ -20,6 +21,13 @@ class WorkspaceDestination {
 }
 
 class OperationsWorkspace extends StatefulWidget {
+  static bool isMainPage(BuildContext context) {
+    final workspace =
+        context.findAncestorStateOfType<_OperationsWorkspaceState>();
+    return workspace != null &&
+        ModalRoute.of(context) == ModalRoute.of(workspace.context);
+  }
+
   const OperationsWorkspace({
     super.key,
     required this.destinations,
@@ -65,32 +73,48 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
 
   Widget _navigation({required bool drawer}) {
     final groups = widget.destinations.map((d) => d.group).toSet();
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final navBg = dark ? const Color(0xFF0A1210) : const Color(0xFF142822);
+    final navBorder = dark ? const Color(0xFF21342E) : const Color(0xFF213D35);
+    const navTitle = Colors.white;
+    final navSubtitle =
+        dark ? const Color(0xFF93A8A0) : const Color(0xFF9EB5AD);
+    final selectedBg =
+        dark ? const Color(0xFF13332D) : const Color(0xFF0F7B6C);
+    final selectedText = dark ? const Color(0xFF5EEAD4) : Colors.white;
+    final normalText =
+        dark ? const Color(0xFFBFD0C9) : const Color(0xFFDCE7E3);
+    final normalIcon =
+        dark ? const Color(0xFF839B92) : const Color(0xFF9EB5AD);
+
     return Material(
-      color: const Color(0xFF102C2B),
+      color: navBg,
       child: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(22, 26, 22, 22),
+              padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
               child: Row(
                 children: [
-                  const AjadicoLogo.emblem(size: 34),
-                  const SizedBox(width: 12),
-                  const Expanded(
+                  const AjadicoLogo.emblem(size: 32),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text('AJADICO',
                             style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.8)),
-                        SizedBox(height: 3),
+                                color: navTitle,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1.2)),
+                        const SizedBox(height: 2),
                         Text('Station operations',
                             style: TextStyle(
-                                color: Color(0xFFA7BEBB), fontSize: 11)),
+                                color: navSubtitle,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500)),
                       ],
                     ),
                   ),
@@ -98,49 +122,49 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
                     IconButton(
                       tooltip: 'Close navigation',
                       onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close,
-                          color: Colors.white, size: 18),
+                      icon: Icon(Icons.close,
+                          color: navSubtitle, size: 18),
                     ),
                 ],
               ),
             ),
-            const Divider(color: Color(0xFF2B4643), height: 1),
+            Divider(color: navBorder, height: 1),
             Expanded(
               child: Scrollbar(
                 controller: _navigationScroll,
                 thumbVisibility: true,
                 child: ListView(
                   controller: _navigationScroll,
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+                  padding: const EdgeInsets.fromLTRB(10, 12, 10, 16),
                   children: [
                     for (final group in groups) ...[
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 20, 12, 10),
+                        padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
                         child: Text(group.toUpperCase(),
-                            style: const TextStyle(
-                                color: Color(0xFF96AFAB),
+                            style: TextStyle(
+                                color: navSubtitle,
                                 fontSize: 10,
-                                letterSpacing: 1.4,
-                                fontWeight: FontWeight.w600)),
+                                letterSpacing: 1.0,
+                                fontWeight: FontWeight.w700)),
                       ),
                       for (final item
                           in widget.destinations.where((d) => d.group == group))
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 3),
+                          padding: const EdgeInsets.only(bottom: 2),
                           child: ListTile(
                             selected: item.id == widget.selectedId,
-                            selectedTileColor: const Color(0xFF24534C),
-                            selectedColor: Colors.white,
-                            textColor: const Color(0xFFC8D7D4),
-                            iconColor: const Color(0xFFAEC5BF),
+                            selectedTileColor: selectedBg,
+                            selectedColor: selectedText,
+                            textColor: normalText,
+                            iconColor: item.id == widget.selectedId ? selectedText : normalIcon,
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(6)),
+                                borderRadius: BorderRadius.circular(8)),
                             minLeadingWidth: 20,
-                            minTileHeight: 48,
-                            horizontalTitleGap: 12,
+                            minTileHeight: 44,
+                            horizontalTitleGap: 10,
                             contentPadding:
-                                const EdgeInsets.symmetric(horizontal: 14),
-                            leading: Icon(item.icon, size: 19),
+                                const EdgeInsets.symmetric(horizontal: 12),
+                            leading: Icon(item.icon, size: 18),
                             title: Text(item.label,
                                 style: TextStyle(
                                     fontSize: 13,
@@ -152,11 +176,15 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 7, vertical: 2),
                                     decoration: BoxDecoration(
-                                        color: const Color(0xFF365F56),
-                                        borderRadius: BorderRadius.circular(4)),
+                                        color: item.id == widget.selectedId
+                                            ? Colors.white.withValues(alpha: 0.18)
+                                            : const Color(0xFF213D35),
+                                        borderRadius: BorderRadius.circular(999)),
                                     child: Text('${item.count}',
-                                        style: const TextStyle(
-                                            color: Colors.white, fontSize: 11)),
+                                        style: TextStyle(
+                                            color: item.id == widget.selectedId ? selectedText : Colors.white,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600)),
                                   )
                                 : null,
                             onTap: () {
@@ -170,20 +198,22 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
                 ),
               ),
             ),
-            const Divider(color: Color(0xFF2B4643), height: 1),
+            Divider(color: navBorder, height: 1),
             Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               child: Row(
                 children: [
                   CircleAvatar(
-                    radius: 17,
-                    backgroundColor: const Color(0xFF294943),
+                    radius: 16,
+                    backgroundColor: const Color(0xFF213D35),
                     child: Text(
                         widget.userName.trim().isEmpty
                             ? '?'
                             : widget.userName.trim()[0].toUpperCase(),
-                        style:
-                            const TextStyle(color: Colors.white, fontSize: 13)),
+                        style: TextStyle(
+                            color: navTitle,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700)),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -193,22 +223,22 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
                         Text(widget.userName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                color: Colors.white,
+                            style: TextStyle(
+                                color: navTitle,
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600)),
-                        const SizedBox(height: 3),
+                        const SizedBox(height: 2),
                         Text(widget.roleLabel,
-                            style: const TextStyle(
-                                color: Color(0xFFA7BEBB), fontSize: 11)),
+                            style: TextStyle(
+                                color: navSubtitle, fontSize: 11)),
                       ],
                     ),
                   ),
                   IconButton(
                       onPressed: widget.onSignOut,
                       tooltip: 'Sign out',
-                      icon: const Icon(Icons.logout,
-                          color: Color(0xFFB5C9C4), size: 18)),
+                      icon: Icon(Icons.logout,
+                          color: navSubtitle, size: 18)),
                 ],
               ),
             ),
@@ -261,7 +291,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
                               if (!compact) ...[
                                 Icon(Icons.location_on_outlined,
                                     size: 18, color: colors.onSurfaceVariant),
-                                const SizedBox(width: 8),
+                                const SizedBox(width: AppSpacing.xs),
                               ],
                               Expanded(
                                   child: widget.stationPicker ??
@@ -270,7 +300,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
                                           style: const TextStyle(
                                               fontSize: 13,
                                               fontWeight: FontWeight.w600))),
-                              const SizedBox(width: 8),
+                              const SizedBox(width: AppSpacing.xs),
                               if (!compact) ...[
                                 widget.status,
                                 const SizedBox(width: 18)
@@ -326,11 +356,11 @@ class WorkspaceMetric extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(AppSpacing.lg),
       decoration: BoxDecoration(
           color: scheme.surface,
           border: Border.all(color: scheme.outlineVariant),
-          borderRadius: BorderRadius.circular(8)),
+          borderRadius: AppRadii.cardRadius),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -339,7 +369,7 @@ class WorkspaceMetric extends StatelessWidget {
                   fontSize: 12,
                   fontWeight: FontWeight.w500,
                   color: scheme.onSurfaceVariant)),
-          const SizedBox(height: 12),
+          const SizedBox(height: AppSpacing.sm),
           FittedBox(
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
@@ -350,7 +380,7 @@ class WorkspaceMetric extends StatelessWidget {
                       letterSpacing: -0.8,
                       color: color ?? scheme.onSurface))),
           if (detail != null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: AppSpacing.xs),
             Text(detail!,
                 style: TextStyle(
                     fontSize: 11, height: 1.4, color: scheme.onSurfaceVariant)),
@@ -381,12 +411,12 @@ class WorkspaceSection extends StatelessWidget {
       decoration: BoxDecoration(
           color: colors.surface,
           border: Border.all(color: colors.outlineVariant),
-          borderRadius: BorderRadius.circular(8)),
+          borderRadius: AppRadii.cardRadius),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(AppSpacing.lg),
             child: Row(
               children: [
                 Expanded(
@@ -403,7 +433,10 @@ class WorkspaceSection extends StatelessWidget {
                                 fontSize: 12, color: colors.onSurfaceVariant))
                       ],
                     ])),
-                if (action != null) ...[const SizedBox(width: 8), action!],
+                if (action != null) ...[
+                  const SizedBox(width: AppSpacing.xs),
+                  action!
+                ],
               ],
             ),
           ),

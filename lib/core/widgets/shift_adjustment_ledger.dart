@@ -4,6 +4,7 @@ import '../../models/user_profile.dart';
 import '../../state/station_app_state.dart';
 import '../utils/currency_formatter.dart';
 import 'evidence_preview_dialog.dart';
+import 'empty_state_view.dart';
 
 class ShiftAdjustmentLedger extends StatefulWidget {
   final List<ShiftAdjustment> entries;
@@ -70,7 +71,10 @@ class _ShiftAdjustmentLedgerState extends State<ShiftAdjustmentLedger> {
     final policy = state.operationsPolicy;
     final colors = Theme.of(context).colorScheme;
     if (widget.entries.isEmpty)
-      return const Text('No pump expenses or non-sale fuel recorded.');
+      return const EmptyStateView.noRecords(
+          title: 'Nothing to review',
+          message:
+              'No pump expenses or non-sale fuel recorded for this shift yet.');
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       for (final entry in widget.entries) ...[
         Text('${entry.label} · ${CurrencyFormatter.formatNaira(entry.amount)}',

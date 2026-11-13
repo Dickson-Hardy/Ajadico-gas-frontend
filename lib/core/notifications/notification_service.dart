@@ -19,6 +19,12 @@ class NotificationService extends ChangeNotifier {
   List<ForecourtNotification> get notifications => List.unmodifiable(_notifications);
   ForecourtNotification? get latestHeadsUp => _latestHeadsUp;
 
+  ForecourtNotification? latestHeadsUpForRole(UserRole role) {
+    final h = _latestHeadsUp;
+    if (h == null) return null;
+    return (h.targetRole == null || h.targetRole == role) ? h : null;
+  }
+
   int get unreadCount => _notifications.where((n) => !n.isRead).length;
 
   int unreadCountForRole(UserRole role) {

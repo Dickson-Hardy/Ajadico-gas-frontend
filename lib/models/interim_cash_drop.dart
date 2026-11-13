@@ -5,6 +5,13 @@ class InterimCashDrop {
   final String attendantId;
   final String attendantName;
   final double amount;
+  final double? originalAmount;
+  final double? countedAmount;
+  final String? reviewNote, correctionNote;
+  final bool needsCorrection;
+  final int revision;
+  final List<String> pumpNames;
+  final List<Map<String, dynamic>> reviewHistory;
   String status; // 'pending', 'acknowledged'
   String? acknowledgedBy;
   DateTime? acknowledgedAt;
@@ -18,6 +25,14 @@ class InterimCashDrop {
     required this.attendantId,
     required this.attendantName,
     required this.amount,
+    this.originalAmount,
+    this.countedAmount,
+    this.reviewNote,
+    this.correctionNote,
+    this.needsCorrection = false,
+    this.revision = 0,
+    this.pumpNames = const [],
+    this.reviewHistory = const [],
     this.status = 'pending',
     this.acknowledgedBy,
     this.acknowledgedAt,
@@ -29,9 +44,10 @@ class InterimCashDrop {
 
   factory InterimCashDrop.fromJson(Map<String, dynamic> json) {
     final attendantProfile = json['profiles'] as Map?;
-    final attendantName = attendantProfile?['display_name'] ??
+    final attendantName = json['attendant_name'] ??
         attendantProfile?['full_name'] ??
-        'Attendant';
+        attendantProfile?['display_name'] ??
+        'Name unavailable';
 
     return InterimCashDrop(
       id: json['id'] as String,
@@ -40,6 +56,17 @@ class InterimCashDrop {
       attendantId: json['attendant_id'] as String? ?? '',
       attendantName: attendantName,
       amount: (json['amount'] as num).toDouble(),
+      originalAmount: (json['original_amount'] as num?)?.toDouble(),
+      countedAmount: (json['counted_amount'] as num?)?.toDouble(),
+      reviewNote: json['review_note'] as String?,
+      correctionNote: json['correction_note'] as String?,
+      needsCorrection: json['needs_correction'] == true,
+      revision: (json['revision'] as num?)?.toInt() ?? 0,
+      pumpNames:
+          (json['pump_names'] as List? ?? []).map((p) => p.toString()).toList(),
+      reviewHistory: (json['review_history'] as List? ?? [])
+          .map((p) => Map<String, dynamic>.from(p as Map))
+          .toList(),
       status: json['status'] as String? ?? 'pending',
       acknowledgedBy: json['acknowledged_by'] as String?,
       acknowledgedAt: json['acknowledged_at'] != null

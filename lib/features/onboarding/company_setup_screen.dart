@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import '../../core/constants/app_colors.dart';
 import '../../core/navigation/shell_back_guard.dart';
 import '../../core/network/supabase_repository.dart';
 import '../../core/widgets/company_onboarding_card.dart';
@@ -11,6 +12,10 @@ import '../../state/station_app_state.dart';
 import '../admin/price_change_screen.dart';
 import '../admin/staff_management_screen.dart';
 import '../admin/station_setup_screen.dart';
+import '../../core/widgets/discard_changes_dialog.dart';
+import '../../core/theme/app_spacing.dart';
+import '../../core/widgets/operational_layout.dart';
+import 'guided_setup_layout.dart';
 
 /// Director-only, resumable setup. No local flag can declare live readiness.
 class CompanySetupScreen extends StatefulWidget {
@@ -43,12 +48,12 @@ class CompanySetupScreen extends StatefulWidget {
 class _CompanySetupScreenState extends State<CompanySetupScreen> {
   static const titles = [
     'Company details',
-    'Approval policy',
+    'Approval rules',
     'Stations',
-    'Pumps, tanks & opening values',
-    'People & account access',
-    'Station tablets',
-    'Readiness review'
+    'Tanks, nozzles & opening values',
+    'Staff & sign-in',
+    'Station sign-in',
+    'Review setup'
   ];
   final repo = SupabaseRepository.instance;
   final state = StationAppState.instance;
@@ -89,7 +94,8 @@ class _CompanySetupScreenState extends State<CompanySetupScreen> {
           state.currentUser.id != profile ||
           !authorized) return;
       if (branches.length != data.stationCount)
-        throw StateError('Station list changed; refresh');
+        throw StateError(
+            'The station list changed while setup was loading. Tap retry to reload the latest configuration.');
       setState(() {
         status = data;
         stations = branches;
@@ -97,10 +103,17 @@ class _CompanySetupScreenState extends State<CompanySetupScreen> {
         if (!branches.any((s) => s.id == selectedStation))
           selectedStation = branches.firstOrNull?.id;
       });
-    } catch (_) {
-      if (mounted && generation == requestGeneration)
-        setState(() => error =
-            'Setup could not be loaded. Your administrator must activate the verified director account and onboarding backend. Connect and retry; a website is not required.');
+    } catch (e) {
+      if (mounted && generation == requestGeneration) {
+        setState(() {
+          if (e is StateError && e.message.length > 30) {
+            error = e.message;
+          } else {
+            error =
+                'Setup could not be loaded. Your administrator must activate the verified director account and onboarding backend. Connect and retry; a website is not required.';
+          }
+        });
+      }
     } finally {
       if (mounted && generation == requestGeneration)
         setState(() => loading = false);
@@ -109,21 +122,12 @@ class _CompanySetupScreenState extends State<CompanySetupScreen> {
 
   Future<void> closeEntry(BuildContext pageContext) async {
     if (ShellBackGuard.hasUnsavedWork) {
-      final discard = await showDialog<bool>(
-          context: pageContext,
-          builder: (ctx) => AlertDialog(
-                title: const Text('Discard unsaved entries?'),
-                content: const Text(
-                    'Saved configuration will remain. Unsubmitted entries will be discarded.'),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: const Text('Keep editing')),
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: const Text('Discard')),
-                ],
-              ));
+      final discard = await confirmDiscardChanges(
+        pageContext,
+        title: 'Discard unsaved entries?',
+        message:
+            'Saved configuration will remain. Unsubmitted entries will be discarded.',
+      );
       if (discard != true || !pageContext.mounted) return;
     }
     if (pageContext.mounted) Navigator.pop(pageContext);
@@ -167,11 +171,23 @@ class _CompanySetupScreenState extends State<CompanySetupScreen> {
   }
 
   Future<void> addStation() async {
-    await showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => const _NewStationDialog());
-    if (mounted && authorized) await load();
+    final result = await Navigator.of(context).push<_StationEntryResult>(
+      MaterialPageRoute(
+          builder: (_) => _NewStationPage(
+                completed: status?.configuredSteps ?? [],
+                onChooseStep: (step) {
+                  if (mounted) setState(() => selectedStep = step);
+                },
+              )),
+    );
+    if (mounted && authorized) {
+      await load();
+      if (mounted && result != null)
+        setState(() {
+          selectedStation = result.station.id;
+          selectedStep = result.continueSetup ? 3 : 2;
+        });
+    }
   }
 
   Widget stationSelector() => DropdownButtonFormField<String>(
@@ -195,11 +211,12 @@ class _CompanySetupScreenState extends State<CompanySetupScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                  'Enter the registered company name. This APK connects directly to the backend; browser hosting can be added later.'),
-              const SizedBox(height: 16),
+                  'Use the company name your team will see on reports and station accounts.'),
+              const SizedBox(height: AppSpacing.md),
               if (status!.workspace != null)
-                Text(status!.workspace!['company_name'] as String),
-              const SizedBox(height: 12),
+                Text((status!.workspace!['company_name'] as String?) ??
+                    'Company name not recorded'),
+              const SizedBox(height: AppSpacing.sm),
               FilledButton(
                   onPressed: () async {
                     await showCompanyDetailsEditor(context,
@@ -217,8 +234,8 @@ class _CompanySetupScreenState extends State<CompanySetupScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                  'Register each real branch. Existing branches are retained; do not recreate them.'),
-              const SizedBox(height: 16),
+                  'Add your branches here. Select an existing branch to continue its setup.'),
+              const SizedBox(height: AppSpacing.md),
               for (final station in stations)
                 ListTile(
                     contentPadding: EdgeInsets.zero,
@@ -235,17 +252,18 @@ class _CompanySetupScreenState extends State<CompanySetupScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                  'For every station, configure tanks and pump routing, then verify physical dips, book stock, opening meters and fuel prices. Zero is valid only when it reflects an actual opening value.'),
-              const SizedBox(height: 16),
+                  'Choose a station. Connect its tanks and nozzles, then enter its starting stock, meter readings and fuel prices. Use the actual readings taken at the station.'),
+              const SizedBox(height: AppSpacing.md),
               stationSelector(),
-              const SizedBox(height: 16),
+              const SizedBox(height: AppSpacing.md),
               OutlinedButton(
                   onPressed: stations.isEmpty
                       ? null
                       : () => openPage(
                           (close) => StationSetupScreen(onBack: close),
                           stationRequired: true),
-                  child: const Text('Configure tanks, pumps & opening meters')),
+                  child:
+                      const Text('Set up tanks, nozzles & starting readings')),
               OutlinedButton(
                   onPressed: stations.isEmpty
                       ? null
@@ -253,172 +271,408 @@ class _CompanySetupScreenState extends State<CompanySetupScreen> {
                           (close) => PriceChangeScreen(
                               onBack: close, onSuccess: close),
                           stationRequired: true),
-                  child: const Text('Configure fuel prices')),
-              const SizedBox(height: 12),
+                  child: const Text('Set fuel prices')),
+              const SizedBox(height: AppSpacing.sm),
               const Text(
-                  'The configuration check does not certify that opening cash, customer credit or physical stock has been independently reconciled. Review those balances before launch.'),
+                  'Before the first shift, check starting cash, customer balances and physical stock against your records.'),
             ]);
       case 4:
         return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                  '${status!.staffCount} active staff records. ${status!.unlinkedStaff < 0 ? 'Account-link status unavailable' : '${status!.unlinkedStaff} accounts still need Auth linking'}.'),
-              const SizedBox(height: 12),
+                  '${status!.staffCount} active staff records. ${status!.unlinkedStaff < 0 ? 'Sign-in setup could not be checked' : '${status!.unlinkedStaff} staff accounts still need sign-in setup'}.'),
+              const SizedBox(height: AppSpacing.sm),
               const Text(
-                  'Add staff and assign stations/roles. Creating a staff record does not activate login. Management accounts must be pre-authorized and email-verified; station staff need the trusted PIN session service.'),
-              const SizedBox(height: 16),
+                  'Add each person and their station and responsibilities. Attendants, cashiers and managers can use a station PIN. Directors use their work email.'),
+              const SizedBox(height: AppSpacing.md),
               OutlinedButton(
                   onPressed: () =>
                       openPage((close) => StaffManagementScreen(onBack: close)),
                   child: const Text('Manage staff records')),
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.sm),
               const Text(
-                  'Invitations and Auth linking currently require trusted backend administration. No default passwords or automatic director access are created by this wizard.'),
+                  'Ask each person to test their sign-in. Work-email access must be set up by your administrator. Creating a staff record does not grant director access.'),
             ]);
       case 5:
         return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Icon(Icons.tablet_android_outlined, size: 44),
-              const SizedBox(height: 16),
+              const SizedBox(height: AppSpacing.md),
               const Text(
-                  'Shared tablets must be authorized by management, bound to a station and individually revocable. A local device-mode preference cannot grant access.'),
-              const SizedBox(height: 16),
+                  'At each station, choose Staff PIN on the sign-in screen. Select the correct station and let each person test their own account.'),
+              const SizedBox(height: AppSpacing.md),
               Text(status!.tabletAuthenticationAvailable
-                  ? 'The backend reports tablet authentication is available. Enrollment still needs device-specific confirmation.'
-                  : 'Blocked: the trusted tablet enrollment and PIN-to-Auth service has not been deployed. Staff sign-in remains unavailable.'),
-              const SizedBox(height: 12),
+                  ? 'Staff sign-in is available. Test a staff PIN on the station device before the first shift.'
+                  : 'Staff sign-in could not be checked. Check the internet connection and ask your administrator for help, then refresh.'),
+              const SizedBox(height: AppSpacing.sm),
               const Text(
-                  'There is no “mark enrolled” shortcut. Enrollment cannot be completed from the current build.'),
+                  'Use separate staff accounts on shared devices and sign out when finished. This page checks sign-in availability; it does not register or approve devices.'),
             ]);
       default:
-        return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (var i = 0; i < titles.length - 1; i++)
-                ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(status!.configuredSteps[i]
-                        ? Icons.check_circle_outline
-                        : Icons.pending_outlined),
-                    title: Text(titles[i]),
-                    subtitle: Text(status!.configuredSteps[i]
-                        ? 'Configuration recorded'
-                        : 'Action required'),
-                    onTap: () => setState(() => selectedStep = i)),
-              const SizedBox(height: 12),
-              const Text(
-                  'Not approved for live operations. Account provisioning, tablet enrollment, legacy access hardening and a complete reconciled pilot shift must be verified before APK distribution.'),
-              const SizedBox(height: 16),
-              OutlinedButton(
-                  onPressed: widget.onContinue,
-                  child: const Text('Open management — setup remains pending')),
-            ]);
+        return _buildReadinessChecklist();
     }
+  }
+
+  Widget _buildReadinessChecklist() {
+    final colors = Theme.of(context).colorScheme;
+    final items = <_ReadinessChecklistItem>[
+      _ReadinessChecklistItem(
+        stepIndex: 0,
+        title: titles[0],
+        state: status!.workspace != null
+            ? SetupReadinessState.complete
+            : SetupReadinessState.incomplete,
+        detail: status!.workspace != null
+            ? 'Company registered: ${status!.workspace!['company_name'] ?? 'name not recorded'}'
+            : 'Add the company name',
+      ),
+      _ReadinessChecklistItem(
+        stepIndex: 1,
+        title: titles[1],
+        state: status!.policyConfigured
+            ? SetupReadinessState.complete
+            : SetupReadinessState.incomplete,
+        detail: status!.policyConfigured
+            ? 'Your approval rules have been saved'
+            : 'Add the approval rules agreed by your company',
+      ),
+      _ReadinessChecklistItem(
+        stepIndex: 2,
+        title: titles[2],
+        state: status!.stationCount > 0
+            ? SetupReadinessState.complete
+            : SetupReadinessState.incomplete,
+        detail: status!.stationCount > 0
+            ? '${status!.stationCount} station branch(es) registered in database'
+            : 'No operational station branches added yet',
+      ),
+      _ReadinessChecklistItem(
+        stepIndex: 3,
+        title: titles[3],
+        state: status!.infrastructureConfigured
+            ? SetupReadinessState.needsReview
+            : SetupReadinessState.incomplete,
+        detail: status!.infrastructureConfigured
+            ? 'Tanks and nozzles are saved. Check their starting readings and stock.'
+            : 'Add tanks, connect nozzles and record starting values',
+      ),
+      _ReadinessChecklistItem(
+        stepIndex: 4,
+        title: titles[4],
+        state: status!.staffCount == 0
+            ? SetupReadinessState.incomplete
+            : (status!.unlinkedStaff > 0 || status!.unlinkedStaff < 0)
+                ? SetupReadinessState.needsReview
+                : SetupReadinessState.complete,
+        detail: status!.staffCount == 0
+            ? 'Add your staff'
+            : status!.unlinkedStaff > 0
+                ? '${status!.staffCount} staff profile(s); ${status!.unlinkedStaff} staff account(s) still need sign-in setup'
+                : '${status!.staffCount} staff account(s) have sign-in access',
+      ),
+      _ReadinessChecklistItem(
+        stepIndex: 5,
+        title: titles[5],
+        state: !status!.tabletAuthenticationAvailable
+            ? SetupReadinessState.blocked
+            : SetupReadinessState.needsReview,
+        detail: !status!.tabletAuthenticationAvailable
+            ? 'Staff sign-in could not be checked'
+            : 'Staff sign-in is available. Test it on your station device.',
+      ),
+    ];
+
+    final completeCount =
+        items.where((i) => i.state == SetupReadinessState.complete).length;
+    final incompleteCount =
+        items.where((i) => i.state == SetupReadinessState.incomplete).length;
+    final needsReviewCount =
+        items.where((i) => i.state == SetupReadinessState.needsReview).length;
+    final blockedCount =
+        items.where((i) => i.state == SetupReadinessState.blocked).length;
+
+    final dark = Theme.of(context).brightness == Brightness.dark;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _buildCountBadge(
+                '$completeCount Complete',
+                dark ? AppColors.darkOkInk : Colors.green.shade800,
+                dark ? AppColors.darkOkSurface : Colors.green.shade50),
+            _buildCountBadge(
+                '$incompleteCount Incomplete',
+                dark ? AppColors.darkWarnInk : Colors.orange.shade800,
+                dark ? AppColors.darkWarnSurface : Colors.orange.shade50),
+            _buildCountBadge(
+                '$needsReviewCount Needs Review',
+                dark ? AppColors.darkBankInk : Colors.blue.shade800,
+                dark ? AppColors.darkInput : Colors.blue.shade50),
+            _buildCountBadge(
+                '$blockedCount Blocked',
+                dark ? AppColors.darkBadInk : colors.error,
+                dark
+                    ? AppColors.darkBadSurface
+                    : colors.errorContainer.withValues(alpha: 0.3)),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.md),
+        for (final item in items) ...[
+          Card(
+            margin: const EdgeInsets.only(bottom: 8),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => setState(() => selectedStep = item.stepIndex),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      item.state.icon,
+                      color: item.state.color(colors, dark),
+                      size: 22,
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  item.title,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: item.state.surfaceColor(colors, dark),
+                                  borderRadius: AppRadii.badgeRadius,
+                                  border: Border.all(
+                                    color: item.state
+                                        .color(colors, dark)
+                                        .withValues(alpha: 0.5),
+                                  ),
+                                ),
+                                child: Text(
+                                  item.state.label,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: item.state.color(colors, dark),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            item.detail,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: AppSpacing.md),
+        _buildGoLiveSeparationBanner(colors),
+        const SizedBox(height: AppSpacing.md),
+        OutlinedButton(
+          onPressed: widget.onContinue,
+          child: const Text('Open dashboard — finish setup later'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildGoLiveSeparationBanner(ColorScheme colors) {
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        border: Border.all(color: colors.outlineVariant),
+        borderRadius: AppRadii.cardRadius,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.checklist_outlined, color: colors.primary, size: 20),
+              const SizedBox(width: AppSpacing.xs),
+              Expanded(
+                child: Text(
+                  'Before your first shift',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                    color: colors.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          const Text(
+            'Check actual tank stock, opening meter readings, starting cash and staff sign-in before recording your first shift.',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Saved setup details are a starting point. Review them with the people who will run the station and keep your paper records during introduction.',
+            style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCountBadge(String label, Color textColor, Color bgColor) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.bold,
+          color: textColor,
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final step = selectedStep ?? 0;
-    return Scaffold(
-        appBar: AppBar(title: const Text('Company setup'), actions: [
-          IconButton(
-              onPressed: loading || openingPage ? null : load,
-              tooltip: 'Refresh saved progress',
-              icon: const Icon(Icons.refresh)),
-          IconButton(
-              onPressed: widget.onSignOut,
-              tooltip: 'Sign out',
-              icon: const Icon(Icons.logout)),
-        ]),
-        body: SafeArea(
-            child: Center(
-                child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 820),
-                    child: loading
-                        ? const Center(child: CircularProgressIndicator())
-                        : ListView(
-                            padding: const EdgeInsets.all(24),
-                            children: [
-                                Text('Set up your company from this device',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .headlineSmall),
-                                const SizedBox(height: 8),
-                                const Text(
-                                    'Saved progress comes from the backend and can be resumed on another authorized device. A deployed website is optional.'),
-                                if (error != null) ...[
-                                  const SizedBox(height: 16),
-                                  Text(error!,
-                                      style: TextStyle(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .error)),
-                                  TextButton(
-                                      onPressed: load,
-                                      child: const Text('Retry setup'))
-                                ],
-                                if (status != null && authorized) ...[
-                                  const SizedBox(height: 24),
-                                  Text(
-                                      'Step ${step + 1} of ${titles.length} · ${titles[step]}',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .titleLarge),
-                                  const SizedBox(height: 12),
-                                  LinearProgressIndicator(
-                                      value: status!.configuredSteps
-                                              .take(6)
-                                              .where((saved) => saved)
-                                              .length /
-                                          6),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                      'Saved setup items: ${status!.configuredSteps.take(6).where((saved) => saved).length}/6. Live readiness is reviewed separately.'),
-                                  const SizedBox(height: 24),
-                                  IgnorePointer(
-                                      ignoring: openingPage,
-                                      child: stepContent(step)),
-                                  if (openingPage)
-                                    const LinearProgressIndicator(),
-                                  const SizedBox(height: 24),
-                                  Wrap(
-                                      alignment: WrapAlignment.spaceBetween,
-                                      spacing: 12,
-                                      runSpacing: 12,
-                                      children: [
-                                        OutlinedButton(
-                                            onPressed: step == 0 || openingPage
-                                                ? null
-                                                : () => setState(() =>
-                                                    selectedStep = step - 1),
-                                            child: const Text('Previous')),
-                                        if (step < titles.length - 1)
-                                          FilledButton(
-                                              onPressed: openingPage
-                                                  ? null
-                                                  : () => setState(() =>
-                                                      selectedStep = step + 1),
-                                              child: const Text('Next step')),
-                                      ]),
-                                ],
-                              ])))));
+    final colors = Theme.of(context).colorScheme;
+    const descriptions = [
+      'Start with the company details used on your station accounts and reports.',
+      'Record the approval rules agreed by your company.',
+      'Keep each branch’s sales, stock and cash accounts together.',
+      'Connect the forecourt, then record the values you are starting with.',
+      'Give each person a named account and the right station responsibilities.',
+      'Help your team sign in on the devices they will use at the station.',
+      'Check what has been saved and what still needs attention.',
+    ];
+    return GuidedSetupLayout(
+      step: step,
+      initials: state.currentUser.displayName.isEmpty
+          ? 'A'
+          : state.currentUser.displayName[0].toUpperCase(),
+      completed: status?.configuredSteps ?? [],
+      onSelectStep: openingPage || loading
+          ? null
+          : (value) => setState(() => selectedStep = value),
+      actions: [
+        PopupMenuButton<String>(
+            tooltip: 'Setup actions',
+            onSelected: (value) {
+              if (value == 'dashboard') widget.onContinue();
+              if (value == 'refresh' && !loading && !openingPage) load();
+              if (value == 'logout') widget.onSignOut();
+            },
+            itemBuilder: (_) => const [
+                  PopupMenuItem(
+                      value: 'dashboard', child: Text('Back to dashboard')),
+                  PopupMenuItem(
+                      value: 'refresh', child: Text('Refresh saved progress')),
+                  PopupMenuItem(value: 'logout', child: Text('Sign out')),
+                ])
+      ],
+      upNext: step == 2 ? const StationSetupNext() : null,
+      content: loading
+          ? const Center(child: CircularProgressIndicator())
+          : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              OperationalPageHeader(
+                  eyebrow: 'Step ${step + 1} of ${titles.length}',
+                  title: titles[step],
+                  description: descriptions[step]),
+              if (error != null) ...[
+                Text(error!, style: TextStyle(color: colors.error)),
+                TextButton(onPressed: load, child: const Text('Retry setup')),
+              ],
+              if (status != null && authorized) ...[
+                IgnorePointer(ignoring: openingPage, child: stepContent(step)),
+                if (openingPage) const LinearProgressIndicator(),
+                const SizedBox(height: 24),
+                const Divider(),
+                const SizedBox(height: 24),
+                Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 16,
+                    runSpacing: 12,
+                    children: [
+                      OutlinedButton(
+                          onPressed: step == 0 || openingPage
+                              ? null
+                              : () => setState(() => selectedStep = step - 1),
+                          child: const Text('Back')),
+                      if (step < titles.length - 1)
+                        FilledButton.icon(
+                            key: const ValueKey('setup-next'),
+                            onPressed: openingPage
+                                ? null
+                                : () => setState(() => selectedStep = step + 1),
+                            label: const Text('Next step'),
+                            icon: const Icon(Icons.arrow_forward, size: 18)),
+                    ]),
+                const SizedBox(height: 28),
+                Text(
+                    '${status!.configuredSteps.take(6).where((saved) => saved).length} of 6 setup items saved',
+                    style: TextStyle(
+                        fontSize: 12, color: colors.onSurfaceVariant)),
+              ],
+            ]),
+    );
   }
 }
 
-class _NewStationDialog extends StatefulWidget {
-  const _NewStationDialog();
-  @override
-  State<_NewStationDialog> createState() => _NewStationDialogState();
+class _StationEntryResult {
+  const _StationEntryResult(this.station, this.continueSetup);
+  final Station station;
+  final bool continueSetup;
 }
 
-class _NewStationDialogState extends State<_NewStationDialog> {
+class _NewStationPage extends StatefulWidget {
+  const _NewStationPage({required this.onChooseStep, required this.completed});
+  final List<bool> completed;
+  final ValueChanged<int> onChooseStep;
+  @override
+  State<_NewStationPage> createState() => _NewStationPageState();
+}
+
+class _NewStationPageState extends State<_NewStationPage> {
   final code = TextEditingController(),
       name = TextEditingController(),
       address = TextEditingController();
   final form = GlobalKey<FormState>();
-  bool saving = false, dirty = false;
+  bool saving = false, dirty = false, interlocked = false;
   String? error;
   @override
   void dispose() {
@@ -428,27 +682,23 @@ class _NewStationDialogState extends State<_NewStationDialog> {
     super.dispose();
   }
 
-  Future<void> close() async {
+  Future<void> close({int? step}) async {
     if (saving) return;
     if (dirty) {
-      final discard = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-                  title: const Text('Discard station details?'),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.pop(ctx, false),
-                        child: const Text('Keep editing')),
-                    TextButton(
-                        onPressed: () => Navigator.pop(ctx, true),
-                        child: const Text('Discard')),
-                  ]));
+      final discard = await confirmDiscardChanges(
+        context,
+        title: 'Discard station details?',
+        message: 'These station details have not been saved yet.',
+      );
       if (discard != true || !mounted) return;
     }
-    if (mounted) Navigator.pop(context);
+    if (mounted) {
+      Navigator.pop(context);
+      if (step != null) widget.onChooseStep(step);
+    }
   }
 
-  Future<void> save() async {
+  Future<void> save({bool continueSetup = true}) async {
     if (saving || !(form.currentState?.validate() ?? false)) return;
     final state = StationAppState.instance;
     final actor = SupabaseRepository.instance.authUserId;
@@ -463,7 +713,10 @@ class _NewStationDialogState extends State<_NewStationDialog> {
       error = null;
     });
     final station = await state.registerNewStation(
-        code: code.text, name: name.text, address: address.text);
+        code: code.text,
+        name: name.text,
+        address: address.text,
+        hasInterlockedTanks: interlocked);
     if (!mounted) return;
     if (station == null || actor != SupabaseRepository.instance.authUserId) {
       setState(() {
@@ -474,66 +727,397 @@ class _NewStationDialogState extends State<_NewStationDialog> {
       return;
     }
     dirty = false;
-    Navigator.pop(context);
+    Navigator.pop(context, _StationEntryResult(station, continueSetup));
   }
 
   void changed(String _) => setState(() {
         dirty = true;
         error = null;
       });
+  Widget field(String label, Widget input, {String? helper}) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text(label,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 10),
+        Semantics(label: label, child: input),
+        if (helper != null) ...[
+          const SizedBox(height: 8),
+          Text(helper,
+              style: TextStyle(
+                  fontSize: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant))
+        ],
+      ]);
+
+  Widget arrangement(bool value, String title, String detail, IconData icon) {
+    final colors = Theme.of(context).colorScheme;
+    final selected = interlocked == value;
+    return Semantics(
+        button: true,
+        selected: selected,
+        child: Material(
+            color: selected
+                ? colors.primary.withValues(alpha: .04)
+                : colors.surface,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(6),
+                side: BorderSide(
+                    color: selected ? colors.primary : colors.outlineVariant,
+                    width: selected ? 2 : 1)),
+            child: InkWell(
+              key: ValueKey(value ? 'interlocked-tanks' : 'fixed-tanks'),
+              borderRadius: BorderRadius.circular(6),
+              onTap: saving
+                  ? null
+                  : () => setState(() {
+                        interlocked = value;
+                        dirty = true;
+                      }),
+              child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                            selected
+                                ? Icons.radio_button_checked
+                                : Icons.radio_button_off,
+                            size: 23,
+                            color: selected
+                                ? colors.primary
+                                : colors.onSurfaceVariant),
+                        const SizedBox(width: 16),
+                        Icon(icon, size: 38, color: colors.onSurface),
+                        const SizedBox(width: 18),
+                        Expanded(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                              Text(title,
+                                  style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700)),
+                              const SizedBox(height: 8),
+                              Text(detail,
+                                  style: TextStyle(
+                                      fontSize: 15,
+                                      height: 1.4,
+                                      color: selected
+                                          ? colors.primary
+                                          : colors.onSurfaceVariant)),
+                            ])),
+                      ])),
+            )));
+  }
+
   @override
-  Widget build(BuildContext context) => PopScope(
-      canPop: !dirty && !saving,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) close();
-      },
-      child: AlertDialog(
-          title: const Text('Register station'),
-          content: SingleChildScrollView(
-              child: Form(
-                  key: form,
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    TextFormField(
-                        controller: code,
-                        enabled: !saving,
-                        maxLength: 20,
-                        onChanged: changed,
-                        textCapitalization: TextCapitalization.characters,
-                        decoration: const InputDecoration(
-                            labelText: 'Unique station code'),
-                        validator: (value) =>
-                            RegExp(r'^[A-Z0-9][A-Z0-9-]{0,19}$').hasMatch(
-                                    (value ?? '').trim().toUpperCase())
-                                ? null
-                                : 'Use letters, numbers and hyphens.'),
-                    TextFormField(
-                        controller: name,
-                        enabled: !saving,
-                        maxLength: 100,
-                        onChanged: changed,
-                        decoration:
-                            const InputDecoration(labelText: 'Station name'),
-                        validator: (value) =>
-                            CompanyOnboarding.validCompanyName(value ?? '')
-                                ? null
-                                : 'Enter a station name.'),
-                    TextFormField(
-                        controller: address,
-                        enabled: !saving,
-                        maxLength: 1000,
-                        onChanged: changed,
-                        decoration: const InputDecoration(
-                            labelText: 'Address (optional)')),
-                    if (error != null)
-                      Text(error!,
-                          style: TextStyle(
-                              color: Theme.of(context).colorScheme.error)),
-                  ]))),
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return PopScope(
+        canPop: !dirty && !saving,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) close();
+        },
+        child: GuidedSetupLayout(
+          step: 2,
+          completed: widget.completed,
+          onSelectStep: saving
+              ? null
+              : (step) {
+                  if (step != 2) close(step: step);
+                },
           actions: [
-            TextButton(
-                onPressed: saving ? null : close, child: const Text('Cancel')),
-            FilledButton(
-                onPressed: saving ? null : save,
-                child: Text(saving ? 'Saving…' : 'Save station')),
-          ]));
+            IconButton(
+                tooltip: 'Back to setup',
+                onPressed: saving ? null : () => close(),
+                icon: const Icon(Icons.arrow_back))
+          ],
+          initials: StationAppState.instance.currentUser.displayName.isEmpty
+              ? 'A'
+              : StationAppState.instance.currentUser.displayName[0]
+                  .toUpperCase(),
+          upNext: const StationSetupNext(),
+          content: LayoutBuilder(
+              builder: (context, bounds) => Form(
+                  key: form,
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text('STATION SETUP',
+                            style: TextStyle(
+                                fontSize: 12,
+                                letterSpacing: 2,
+                                fontWeight: FontWeight.w600,
+                                color: colors.onSurfaceVariant)),
+                        const SizedBox(height: 20),
+                        Text('Add your station',
+                            style: TextStyle(
+                                fontSize: bounds.maxWidth < 500 ? 34 : 48,
+                                height: 1.1,
+                                letterSpacing: -1.2,
+                                fontWeight: FontWeight.w800,
+                                color: colors.onSurface)),
+                        const SizedBox(height: 12),
+                        Text(
+                            'Keep this branch’s sales, stock and cash accounts together.',
+                            style: TextStyle(
+                                fontSize: bounds.maxWidth < 500 ? 17 : 20,
+                                height: 1.4,
+                                color: colors.onSurfaceVariant)),
+                        const SizedBox(height: 40),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: ActionChip(
+                            avatar: const Icon(Icons.bolt, size: 16),
+                            label: const Text('Quick-Fill Preset: Lekki Station'),
+                            onPressed: saving
+                                ? null
+                                : () {
+                                    setState(() {
+                                      name.text = 'Lekki Expressway Station';
+                                      code.text = 'LEKKI-01';
+                                      address.text = 'Lekki-Epe Expressway, Lagos';
+                                      interlocked = false;
+                                      changed('');
+                                    });
+                                  },
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        field(
+                            'Station name',
+                            TextFormField(
+                                key: const ValueKey('station-name'),
+                                controller: name,
+                                style: const TextStyle(fontSize: 16),
+                                enabled: !saving,
+                                maxLength: 100,
+                                onChanged: changed,
+                                decoration: const InputDecoration(
+                                    hintText: 'e.g. Main Station',
+                                    hintStyle: TextStyle(fontSize: 16),
+                                    counterText: ''),
+                                validator: (value) =>
+                                    CompanyOnboarding.validCompanyName(
+                                            value ?? '')
+                                        ? null
+                                        : 'Enter a station name.')),
+                        const SizedBox(height: 32),
+                        field(
+                            'Station code',
+                            TextFormField(
+                                key: const ValueKey('station-code'),
+                                controller: code,
+                                style: const TextStyle(fontSize: 16),
+                                enabled: !saving,
+                                maxLength: 20,
+                                onChanged: changed,
+                                textCapitalization:
+                                    TextCapitalization.characters,
+                                decoration: const InputDecoration(
+                                    hintText: 'Enter station code',
+                                    hintStyle: TextStyle(fontSize: 16),
+                                    counterText: ''),
+                                validator: (value) => RegExp(
+                                            r'^[A-Z0-9][A-Z0-9-]{0,19}$')
+                                        .hasMatch(
+                                            (value ?? '').trim().toUpperCase())
+                                    ? null
+                                    : 'Use letters, numbers and hyphens.'),
+                            helper:
+                                'Use a short code to identify this station, e.g. MAIN, IKEJA, ABEOKUTA.'),
+                        const SizedBox(height: 32),
+                        field(
+                            'Location (optional)',
+                            TextFormField(
+                                key: const ValueKey('station-location'),
+                                controller: address,
+                                style: const TextStyle(fontSize: 16),
+                                enabled: !saving,
+                                maxLength: 1000,
+                                onChanged: changed,
+                                decoration: const InputDecoration(
+                                    hintText:
+                                        'Enter address or description (optional)',
+                                    hintStyle: TextStyle(fontSize: 16),
+                                    counterText: ''))),
+                        const SizedBox(height: 32),
+                        const Divider(),
+                        const SizedBox(height: 28),
+                        const Text('Tank arrangement',
+                            style: TextStyle(
+                                fontSize: 23, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 8),
+                        Text(
+                            'Choose how fuel is supplied to your pumps at this station.',
+                            style: TextStyle(
+                                fontSize: 16,
+                                height: 1.4,
+                                color: colors.onSurfaceVariant)),
+                        const SizedBox(height: 24),
+                        if (bounds.maxWidth >= 620)
+                          IntrinsicHeight(
+                              child: Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                Expanded(
+                                    child: arrangement(
+                                        false,
+                                        'Fixed tanks',
+                                        'Each nozzle keeps its assigned tank.',
+                                        Icons.propane_tank_outlined)),
+                                const SizedBox(width: 22),
+                                Expanded(
+                                    child: arrangement(
+                                        true,
+                                        'Interlocked tanks',
+                                        'Record the supplying tank and each switch.',
+                                        Icons.account_tree_outlined)),
+                              ]))
+                        else ...[
+                          arrangement(
+                              false,
+                              'Fixed tanks',
+                              'Each nozzle keeps its assigned tank.',
+                              Icons.propane_tank_outlined),
+                          const SizedBox(height: 16),
+                          arrangement(
+                              true,
+                              'Interlocked tanks',
+                              'Record the supplying tank and each switch.',
+                              Icons.account_tree_outlined),
+                        ],
+                        if (error != null)
+                          Padding(
+                              padding: const EdgeInsets.only(top: 20),
+                              child: Text(error!,
+                                  style: TextStyle(color: colors.error))),
+                        const SizedBox(height: 40),
+                        const Divider(),
+                        const SizedBox(height: 26),
+                        LayoutBuilder(builder: (context, footer) {
+                          final back = OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                  textStyle: const TextStyle(fontSize: 16),
+                                  minimumSize: const Size(96, 48)),
+                              onPressed: saving ? null : () => close(),
+                              child: const Text('Back'));
+                          final next = FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                  textStyle: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600),
+                                  minimumSize: const Size(48, 48),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 24, vertical: 14)),
+                              onPressed: saving ? null : () => save(),
+                              label: Text(saving
+                                  ? 'Saving…'
+                                  : 'Save station & continue'),
+                              icon: const Icon(Icons.arrow_forward, size: 19),
+                              iconAlignment: IconAlignment.end);
+                          final later = TextButton(
+                              style: TextButton.styleFrom(
+                                  textStyle: const TextStyle(fontSize: 16)),
+                              onPressed: saving
+                                  ? null
+                                  : () => save(continueSetup: false),
+                              child: const Text('Save and finish later',
+                                  style: TextStyle(
+                                      decoration: TextDecoration.underline)));
+                          if (footer.maxWidth >= 650)
+                            return Row(children: [
+                              back,
+                              const SizedBox(width: 16),
+                              Flexible(child: next),
+                              Expanded(
+                                  child: Align(
+                                      alignment: Alignment.centerRight,
+                                      child: later))
+                            ]);
+                          return Wrap(
+                              spacing: 16,
+                              runSpacing: 16,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [back, next, later]);
+                        }),
+                      ]))),
+        ));
+  }
+}
+
+enum SetupReadinessState {
+  complete,
+  incomplete,
+  needsReview,
+  blocked;
+
+  String get label {
+    switch (this) {
+      case SetupReadinessState.complete:
+        return 'Complete';
+      case SetupReadinessState.incomplete:
+        return 'Incomplete';
+      case SetupReadinessState.needsReview:
+        return 'Needs review';
+      case SetupReadinessState.blocked:
+        return 'Blocked';
+    }
+  }
+
+  Color color(ColorScheme colors, bool dark) {
+    switch (this) {
+      case SetupReadinessState.complete:
+        return dark ? AppColors.darkOkInk : AppColors.primary;
+      case SetupReadinessState.incomplete:
+        return dark ? AppColors.darkWarnInk : Colors.orange.shade800;
+      case SetupReadinessState.needsReview:
+        return dark ? AppColors.darkBankInk : Colors.blue.shade700;
+      case SetupReadinessState.blocked:
+        return dark ? AppColors.darkBadInk : colors.error;
+    }
+  }
+
+  Color surfaceColor(ColorScheme colors, bool dark) {
+    switch (this) {
+      case SetupReadinessState.complete:
+        return dark ? AppColors.darkOkSurface : AppColors.lightEmerald;
+      case SetupReadinessState.incomplete:
+        return dark ? AppColors.darkWarnSurface : Colors.orange.shade50;
+      case SetupReadinessState.needsReview:
+        return dark ? AppColors.darkInput : Colors.blue.shade50;
+      case SetupReadinessState.blocked:
+        return dark
+            ? AppColors.darkBadSurface
+            : colors.errorContainer.withValues(alpha: 0.3);
+    }
+  }
+
+  IconData get icon {
+    switch (this) {
+      case SetupReadinessState.complete:
+        return Icons.check_circle_outline;
+      case SetupReadinessState.incomplete:
+        return Icons.pending_outlined;
+      case SetupReadinessState.needsReview:
+        return Icons.rate_review_outlined;
+      case SetupReadinessState.blocked:
+        return Icons.block_outlined;
+    }
+  }
+}
+
+class _ReadinessChecklistItem {
+  final int stepIndex;
+  final String title;
+  final SetupReadinessState state;
+  final String detail;
+
+  const _ReadinessChecklistItem({
+    required this.stepIndex,
+    required this.title,
+    required this.state,
+    required this.detail,
+  });
 }

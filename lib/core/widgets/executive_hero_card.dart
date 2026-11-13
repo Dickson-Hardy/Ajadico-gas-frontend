@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../utils/currency_formatter.dart';
 import 'operations_workspace.dart';
 import 'status_chip.dart';
+import '../theme/app_spacing.dart';
 
 /// Station sales and collection summary, with responsive operational actions.
 class ExecutiveHeroCard extends StatelessWidget {
@@ -49,7 +50,7 @@ class ExecutiveHeroCard extends StatelessWidget {
                   Text('Recorded sales value',
                       style: TextStyle(
                           fontSize: 12, color: colors.onSurfaceVariant)),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppSpacing.xs),
                   Text(CurrencyFormatter.formatNaira(totalRevenue),
                       style: TextStyle(
                           fontSize: 34,
@@ -64,7 +65,7 @@ class ExecutiveHeroCard extends StatelessWidget {
                   type: isBalanced ? ChipType.ok : ChipType.warn,
                 ),
               ]),
-          const SizedBox(height: 24),
+          const SizedBox(height: AppSpacing.xl),
           LayoutBuilder(builder: (context, constraints) {
             final columns = constraints.maxWidth >= 650
                 ? 4
@@ -100,9 +101,9 @@ class ExecutiveHeroCard extends StatelessWidget {
                         ))
                     .toList());
           }),
-          const SizedBox(height: 24),
+          const SizedBox(height: AppSpacing.xl),
           Divider(color: colors.outlineVariant),
-          const SizedBox(height: 16),
+          const SizedBox(height: AppSpacing.md),
           Wrap(spacing: 10, runSpacing: 10, children: [
             if (onAuditPressed != null)
               ElevatedButton.icon(

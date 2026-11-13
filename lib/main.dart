@@ -9,6 +9,11 @@ import 'state/station_app_state.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Restore the kiosk lockout counters and the security audit trail so a
+  // restart cannot clear a brute-force cooldown (Phase 2, B5).
+  await KioskSecurityManager.instance.loadPersistedState();
+  await StationAppState.instance.initializeLocalPersistence();
+
   // Initialize Supabase repository connection (Phase 1)
   try {
     final connected = await SupabaseRepository.instance.initialize();
@@ -42,7 +47,8 @@ class AjadicoGasApp extends StatelessWidget {
             return _KioskActivityListener(
               child: MediaQuery(
                 data: mediaQuery.copyWith(
-                  textScaler: mediaQuery.textScaler.clamp(minScaleFactor: 1.0, maxScaleFactor: 1.3),
+                  textScaler: mediaQuery.textScaler
+                      .clamp(minScaleFactor: 1.0, maxScaleFactor: 1.3),
                 ),
                 child: child ?? const SizedBox.shrink(),
               ),

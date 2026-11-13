@@ -108,6 +108,7 @@ class ShiftAdjustmentTotals {
   final List<ShiftAdjustment> entries;
   const ShiftAdjustmentTotals(this.entries);
   bool get hasPending => entries.any((entry) => entry.isPending);
+  int get pendingCount => entries.where((entry) => entry.isPending).length;
   double get approvedExpenses => entries
       .where((e) => e.isApproved && !e.isFuel)
       .fold(0.0, (sum, e) => sum + e.amount);

@@ -1,12 +1,19 @@
+import '../../core/widgets/workspace_app_bar.dart';
+import '../../core/widgets/operational_layout.dart';
+import '../../core/widgets/operational_form_scaffold.dart';
 import 'package:flutter/material.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/status_chip.dart';
+import '../../core/widgets/restricted_access_view.dart';
 import '../../core/widgets/evidence_preview_dialog.dart';
 import '../../core/widgets/operations_workspace.dart';
 import '../../models/bank_deposit.dart';
 import '../../models/user_profile.dart';
 import '../../state/station_app_state.dart';
+import '../../core/theme/semantic_tones.dart';
+import '../../core/utils/date_time_formatter.dart';
+import '../../core/theme/app_spacing.dart';
 
 class BankDepositVerificationScreen extends StatefulWidget {
   final VoidCallback onBack;
@@ -39,60 +46,59 @@ class _BankDepositVerificationScreenState
     if (mounted) setState(() {});
   }
 
-  String _formatDateTime(DateTime dt) {
-    final hour = dt.hour.toString().padLeft(2, '0');
-    final minute = dt.minute.toString().padLeft(2, '0');
-    return '${dt.day}/${dt.month}/${dt.year} at $hour:$minute';
-  }
-
   Future<void> _confirmDeposit(BankDepositRecord dep) async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Confirm bank credit alert?'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${CurrencyFormatter.formatNaira(dep.amount)}',
-              style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 20,
-                  color: AppColors.ink),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Depositor: ${dep.cashierName}',
-              style: const TextStyle(fontSize: 14, color: AppColors.ink),
-            ),
-            Text(
-              '${dep.stationName} · ${dep.bankName}',
-              style: const TextStyle(fontSize: 13, color: AppColors.slate),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'Dual-custody action: this locks the deposit into the company ledger as matched against the bank credit alert.',
-              style: TextStyle(fontSize: 12, color: AppColors.muted),
+      builder: (ctx) {
+        final dlgScheme = Theme.of(ctx).colorScheme;
+        return AlertDialog(
+          title: const Text('Confirm bank credit alert?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${CurrencyFormatter.formatNaira(dep.amount)}',
+                style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 20,
+                    color: dlgScheme.onSurface),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Depositor: ${dep.cashierName}',
+                style: TextStyle(fontSize: 14, color: dlgScheme.onSurface),
+              ),
+              Text(
+                '${dep.stationName} · ${dep.bankName}',
+                style:
+                    TextStyle(fontSize: 13, color: dlgScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                'Dual-custody action: Confirming locks this deposit into the company financial ledger under Director authority (${state.currentUser.fullName}) as matched against the official bank credit statement.',
+                style:
+                    TextStyle(fontSize: 12, color: dlgScheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.bank,
+                foregroundColor: Colors.white,
+                minimumSize: const Size(48, 48),
+              ),
+              child:
+                  const Text('Confirm Deposit', style: TextStyle(fontSize: 13)),
             ),
           ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.bank,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(48, 48),
-            ),
-            child:
-                const Text('Confirm Deposit', style: TextStyle(fontSize: 13)),
-          ),
-        ],
-      ),
+        );
+      },
     );
     if (confirmed != true || !mounted) return;
     await _runDepositAction(dep);
@@ -144,140 +150,153 @@ class _BankDepositVerificationScreenState
   }
 
   Widget _buildRestrictedAccess() {
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          tooltip: 'Back',
-          onPressed: widget.onBack,
-        ),
-        title: const Text('Deposit approvals',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-      ),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.lock_outline, size: 64, color: AppColors.muted),
-              const SizedBox(height: 16),
-              const Text(
-                'Restricted — director access required',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.ink),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Dual-custody bank credit verification is limited to the Director role.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, color: AppColors.muted),
-              ),
-              const SizedBox(height: 20),
-              OutlinedButton.icon(
-                onPressed: widget.onBack,
-                icon: const Icon(Icons.arrow_back),
-                label: const Text('Back'),
-                style:
-                    OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
-              ),
-            ],
-          ),
-        ),
-      ),
+    return RestrictedAccessView(
+      title: 'Deposit approvals',
+      message:
+          'Dual-custody bank credit verification is limited to the Director role.',
+      onBack: widget.onBack,
     );
   }
 
-  void _flagDiscrepancyDialog(BankDepositRecord dep) {
+  Future<void> _flagDiscrepancyDialog(BankDepositRecord dep) async {
     final textController = TextEditingController();
-    showDialog(
+    final reason = await showDialog<String>(
       context: context,
       builder: (ctx) {
-        return AlertDialog(
-          title: Row(
-            children: [
-              const Icon(Icons.warning_amber_rounded, color: AppColors.bad),
-              const SizedBox(width: 8),
-              const Text('Flag Deposit Discrepancy'),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'You are flagging ${CurrencyFormatter.formatNaira(dep.amount)} remitted by ${dep.cashierName} for ${dep.stationName}.',
-                style: const TextStyle(fontSize: 13, color: AppColors.muted),
+        final dlgScheme = Theme.of(ctx).colorScheme;
+        final dlgDark = Theme.of(ctx).brightness == Brightness.dark;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final notes = textController.text.trim();
+            final canSubmit = notes.isNotEmpty;
+            return AlertDialog(
+              title: Row(
+                children: [
+                  Icon(Icons.warning_amber_rounded,
+                      color: semanticBad(context)),
+                  const SizedBox(width: AppSpacing.xs),
+                  const Text('Flag Deposit Discrepancy'),
+                ],
               ),
-              const SizedBox(height: 12),
-              const Text('Discrepancy Reason / Audit Note *',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-              const SizedBox(height: 6),
-              TextField(
-                controller: textController,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  hintText:
-                      'e.g. Credit alert not received on corporate statement; or amount credited is short by ₦50,000.',
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'You are flagging ${CurrencyFormatter.formatNaira(dep.amount)} remitted by ${dep.cashierName} for ${dep.stationName}.',
+                    style: TextStyle(
+                        fontSize: 13, color: dlgScheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Text('Discrepancy Reason / Audit Note *',
+                      style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: dlgScheme.onSurface)),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: textController,
+                    maxLines: 3,
+                    autofocus: true,
+                    onChanged: (_) => setDialogState(() {}),
+                    decoration: const InputDecoration(
+                      hintText:
+                          'e.g. Credit alert not received on corporate statement; or amount credited is short by ₦50,000.',
+                    ),
+                  ),
+                  if (!canSubmit)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        'A discrepancy reason is required before flagging.',
+                        style: TextStyle(
+                            fontSize: 12, color: semanticBad(context)),
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(AppSpacing.xs),
+                    decoration: BoxDecoration(
+                      color: dlgDark
+                          ? AppColors.darkInput
+                          : AppColors.tableHeaderSurface,
+                      borderRadius: AppRadii.controlRadius,
+                      border: Border.all(
+                          color:
+                              dlgDark ? AppColors.darkLine : AppColors.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.shield_outlined,
+                            size: 15,
+                            color: dlgDark
+                                ? AppColors.darkBankInk
+                                : AppColors.primary),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Dual-custody audit trail: Discrepancy flagged under Director review (${state.currentUser.fullName}) and returned to the cashier queue.',
+                            style: TextStyle(
+                                fontSize: 11,
+                                color: dlgScheme.onSurfaceVariant),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancel'),
                 ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.bad),
-              onPressed: () async {
-                final notes = textController.text.trim();
-                if (notes.isEmpty) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(
-                        content: Text('Please enter discrepancy reason.')),
-                  );
-                  return;
-                }
-                Navigator.pop(ctx);
-                setState(() => _processingIds.add(dep.id));
-                try {
-                  final ok =
-                      await state.flagBankDepositDiscrepancy(dep.id, notes);
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        backgroundColor: AppColors.bad,
-                        behavior: SnackBarBehavior.floating,
-                        content: Text(ok
-                            ? 'Deposit flagged for review.'
-                            : 'Could not flag the deposit. Reconnect and retry.'),
-                      ),
-                    );
-                  }
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        backgroundColor: AppColors.bad,
-                        behavior: SnackBarBehavior.floating,
-                        content: Text('Failed to flag deposit: $e'),
-                      ),
-                    );
-                  }
-                } finally {
-                  if (mounted) setState(() => _processingIds.remove(dep.id));
-                }
-              },
-              child: const Text('Flag Discrepancy'),
-            ),
-          ],
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.bad,
+                    foregroundColor: dlgScheme.onPrimary,
+                  ),
+                  onPressed: () async {
+                    if (notes.isEmpty) return;
+                    Navigator.pop(ctx, notes);
+                  },
+                  child: const Text('Flag Discrepancy'),
+                ),
+              ],
+            );
+          },
         );
       },
     );
+    textController.dispose();
+    if (reason == null || reason.isEmpty || !mounted) return;
+    setState(() => _processingIds.add(dep.id));
+    try {
+      final ok = await state.flagBankDepositDiscrepancy(dep.id, reason);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppColors.bad,
+            behavior: SnackBarBehavior.floating,
+            content: Text(ok
+                ? 'Deposit flagged for review.'
+                : 'Could not flag the deposit. Reconnect and retry.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppColors.bad,
+            behavior: SnackBarBehavior.floating,
+            content: Text('Failed to flag deposit: $e'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _processingIds.remove(dep.id));
+    }
   }
 
   String _statusFilter = 'Awaiting';
@@ -301,7 +320,13 @@ class _BankDepositVerificationScreenState
               tooltip: 'View teller slip',
               onPressed: () => _showTellerSlip(deposit),
               icon: const Icon(Icons.attach_file, size: 18)),
-          if (!deposit.isConfirmed) ...[
+          if (deposit.status == 'discrepancy')
+            Tooltip(
+              message:
+                  'Flagged for a discrepancy. Resolve it before confirming.',
+              child: const StatusChip(label: 'Flagged', type: ChipType.bad),
+            )
+          else if (!deposit.isConfirmed) ...[
             OutlinedButton(
                 onPressed:
                     processing ? null : () => _flagDiscrepancyDialog(deposit),
@@ -312,8 +337,8 @@ class _BankDepositVerificationScreenState
           ] else
             Tooltip(
                 message: 'Confirmed by ${deposit.confirmedBy ?? 'Director'}',
-                child: const Icon(Icons.check_circle_outline,
-                    size: 19, color: AppColors.ok)),
+                child: Icon(Icons.check_circle_outline,
+                    size: 19, color: semanticOk(context))),
         ]);
   }
 
@@ -351,11 +376,27 @@ class _BankDepositVerificationScreenState
           value: CurrencyFormatter.formatNaira(
               flagged.fold(0.0, (sum, d) => sum + d.amount)),
           detail: '${flagged.length} deposits',
-          color: flagged.isEmpty ? null : AppColors.bad),
+          color: flagged.isEmpty
+              ? null
+              : Theme.of(context).brightness == Brightness.dark
+                  ? AppColors.darkBadInk
+                  : AppColors.bad),
     ];
-    return Scaffold(
-      appBar: AppBar(
+    return OperationalFormScaffold(
+      stationName: 'Company workspace',
+      taskTitle: 'Confirm bank deposits',
+      guidance: const [
+        'Find the cash handover and its supporting evidence.',
+        'Match the amount and reference with the bank credit alert.',
+        'Confirm only money received by the bank, or flag a difference for review.'
+      ],
+      appBar: WorkspaceAppBar(
+        context: context,
         automaticallyImplyLeading: false,
+        leading: IconButton(
+            tooltip: 'Back',
+            icon: const Icon(Icons.arrow_back),
+            onPressed: widget.onBack),
         title: const Text('Deposit approvals'),
         actions: [
           IconButton(
@@ -364,11 +405,12 @@ class _BankDepositVerificationScreenState
                   ? null
                   : () => state.syncWithSupabase(),
               icon: const Icon(Icons.refresh)),
-          const SizedBox(width: 12),
+          const SizedBox(width: AppSpacing.sm),
         ],
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
+        padding:
+            EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 16 : 28),
         child: Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
@@ -376,14 +418,11 @@ class _BankDepositVerificationScreenState
               child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Bank deposit register',
-                        style: Theme.of(context).textTheme.headlineMedium),
-                    const SizedBox(height: 6),
-                    Text(
-                        'Match cash handovers to bank credits, then confirm or flag the record.',
-                        style: TextStyle(
-                            fontSize: 13, color: colors.onSurfaceVariant)),
-                    const SizedBox(height: 24),
+                    const OperationalPageHeader(
+                        eyebrow: 'BANK DEPOSITS',
+                        title: 'Confirm money received by the bank',
+                        description:
+                            'Match each cash handover with a bank credit alert. Handover evidence alone does not confirm receipt.'),
                     LayoutBuilder(builder: (context, constraints) {
                       final columns = constraints.maxWidth >= 760
                           ? 3
@@ -399,7 +438,48 @@ class _BankDepositVerificationScreenState
                               .map((m) => SizedBox(width: width, child: m))
                               .toList());
                     }),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: AppSpacing.md),
+                    Container(
+                      padding: const EdgeInsets.all(AppSpacing.sm),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerLow,
+                        border: Border.all(color: colors.outlineVariant),
+                        borderRadius: AppRadii.cardRadius,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.shield_outlined,
+                                  size: 16, color: colors.primary),
+                              const SizedBox(width: AppSpacing.xs),
+                              Expanded(
+                                child: Text(
+                                  'Check deposits against bank alerts',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: colors.onSurface),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Text(
+                            'Station: ${state.currentStationName}',
+                            style: TextStyle(
+                                fontSize: 11, color: colors.onSurfaceVariant),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'The cashier records the handover. The Director checks the bank credit alert before confirming that the money arrived.',
+                            style: TextStyle(
+                                fontSize: 11, color: colors.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
                     Wrap(
                         spacing: 8,
                         runSpacing: 12,
@@ -426,7 +506,7 @@ class _BankDepositVerificationScreenState
                                     setState(() => _search = value.trim()),
                               )),
                         ]),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: AppSpacing.lg),
                     WorkspaceSection(
                       title: 'Deposit records',
                       subtitle:
@@ -437,12 +517,12 @@ class _BankDepositVerificationScreenState
                               child: Column(children: [
                                 Icon(Icons.account_balance_outlined,
                                     size: 30, color: colors.onSurfaceVariant),
-                                const SizedBox(height: 12),
+                                const SizedBox(height: AppSpacing.sm),
                                 const Text('No matching deposits',
                                     style: TextStyle(
                                         fontSize: 16,
                                         fontWeight: FontWeight.w600)),
-                                const SizedBox(height: 8),
+                                const SizedBox(height: AppSpacing.xs),
                                 Text(
                                     deposits.isEmpty
                                         ? 'Cash handovers recorded at the station appear here for review.'
@@ -477,7 +557,7 @@ class _BankDepositVerificationScreenState
                                                   '${filtered[i].bankName} · ${filtered[i].tellerNumber ?? 'No teller reference'}'),
                                               const SizedBox(height: 4),
                                               Text(
-                                                  '${filtered[i].cashierName} · ${_formatDateTime(filtered[i].handedOverAt)}',
+                                                  '${filtered[i].cashierName} · ${formatDateAndTime(filtered[i].handedOverAt)}',
                                                   style: Theme.of(context)
                                                       .textTheme
                                                       .bodySmall),
@@ -491,7 +571,8 @@ class _BankDepositVerificationScreenState
                                                         .textTheme
                                                         .bodySmall),
                                               ],
-                                              const SizedBox(height: 12),
+                                              const SizedBox(
+                                                  height: AppSpacing.sm),
                                               _depositActions(filtered[i]),
                                             ])),
                                   ],
@@ -533,7 +614,7 @@ class _BankDepositVerificationScreenState
                                                             .bodySmall),
                                                   ])),
                                               DataCell(Text(d.cashierName)),
-                                              DataCell(Text(_formatDateTime(
+                                              DataCell(Text(formatDateAndTime(
                                                   d.handedOverAt))),
                                               DataCell(Text(
                                                   CurrencyFormatter.formatNaira(
@@ -560,7 +641,7 @@ class _BankDepositVerificationScreenState
                                   ));
                             }),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: AppSpacing.xl),
                   ]),
             )),
       ),

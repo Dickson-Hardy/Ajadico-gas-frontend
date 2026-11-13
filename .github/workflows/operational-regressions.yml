@@ -1,0 +1,23 @@
+name: Validate operational transactions
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated PostgreSQL runtime
+        run: npm install --prefix .dart_tool/sql-runtime @electric-sql/pglite@0.5.11
+      - name: Test migrations, permissions and financial transactions
+        run: node scripts/test_database.mjs
+      - name: Test PIN endpoint boundary
+        run: node --test scripts/tablet_login.test.mjs
+      - name: Type-check hosted PIN function
+        run: npm exec --yes --package=deno@2.9.6 -- deno check supabase/functions/tablet-login/index.ts

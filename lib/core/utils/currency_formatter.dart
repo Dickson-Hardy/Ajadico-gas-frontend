@@ -1,13 +1,16 @@
 import 'package:intl/intl.dart';
 
 class CurrencyFormatter {
+  /// The Naira symbol, used for input prefixes and inline unit labels.
+  static const String nairaSymbol = '₦';
+
   static final NumberFormat _nairaFormat = NumberFormat.currency(
-    symbol: '₦',
+    symbol: nairaSymbol,
     decimalDigits: 0,
   );
 
   static final NumberFormat _decimalNairaFormat = NumberFormat.currency(
-    symbol: '₦',
+    symbol: nairaSymbol,
     decimalDigits: 2,
   );
 

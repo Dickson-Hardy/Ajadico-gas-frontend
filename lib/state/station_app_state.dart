@@ -1,3 +1,8 @@
+import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:intl/intl.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/operations_policy.dart';
 import '../models/shift_adjustment.dart';
 import '../core/storage/evidence_reference.dart';
@@ -8,6 +13,7 @@ import '../core/notifications/notification_service.dart';
 import '../core/offline/offline_sync_service.dart';
 import '../core/offline/sync_queue_item.dart';
 import '../core/utils/currency_formatter.dart';
+import '../core/utils/business_day.dart';
 import '../models/bank_deposit.dart';
 import '../models/credit_customer.dart';
 import '../models/interim_cash_drop.dart';
@@ -89,7 +95,10 @@ class LiveTankStock {
   double bookStock;
   double physicalDip;
   DateTime lastDipTime;
+  DateTime? lastDailyDipAt;
   bool isInterlocked;
+  String? supplyGroup;
+  String get connectionName => supplyGroup ?? 'Default connection';
   bool isActiveSupply;
 
   LiveTankStock({
@@ -99,7 +108,9 @@ class LiveTankStock {
     required this.bookStock,
     required this.physicalDip,
     required this.lastDipTime,
+    this.lastDailyDipAt,
     this.isInterlocked = false,
+    this.supplyGroup,
     this.isActiveSupply = true,
   });
 
@@ -176,6 +187,8 @@ class FuelDeliveryRecord {
 
 class SalaryAdjustment {
   final String id;
+  final String? attendantId;
+  final String? stationId;
   final String attendantName;
   final String station;
   final String shiftRef;
@@ -186,6 +199,8 @@ class SalaryAdjustment {
 
   SalaryAdjustment({
     required this.id,
+    this.attendantId,
+    this.stationId,
     required this.attendantName,
     required this.station,
     required this.shiftRef,
@@ -237,6 +252,220 @@ class StationAppState extends ChangeNotifier {
 
   final _syncService = OfflineSyncService.instance;
   final _notifService = NotificationService.instance;
+  SharedPreferences? _workspacePrefs;
+  Future<void> _workspaceWrite = Future<void>.value();
+  String? _shiftOpenedAt;
+  final Set<String> _appliedPriceIds = {};
+
+  Future<void> initializeLocalPersistence() async {
+    _workspacePrefs = await SharedPreferences.getInstance();
+  }
+
+  String get _workspaceKey =>
+      'shift_workspace_$_currentStationId/${_currentUser.id}';
+
+  void _saveShiftWorkspace() {
+    final prefs = _workspacePrefs;
+    if (prefs == null ||
+        _currentUser.role != UserRole.attendant ||
+        _currentShiftId == null) return;
+    final key = _workspaceKey;
+    final data = jsonEncode({
+      'shiftId': _currentShiftId,
+      'shiftType': _sessionShiftType,
+      'openedAt': _shiftOpenedAt,
+      'rowCreated': _shiftSessionRowCreated,
+      'appliedPriceIds': _appliedPriceIds.toList(),
+      'closingSubmitted': _closingReadingsSubmitted,
+      'remittanceSubmitted': _remittanceSubmitted,
+      'nozzles': _nozzles.map((n) => n.toJson()).toList(),
+    });
+    _workspaceWrite = _workspaceWrite.catchError((Object _) {}).then((_) async {
+      if (!await prefs.setString(key, data))
+        throw StateError('Could not save shift progress.');
+    });
+    unawaited(_workspaceWrite.catchError((Object e) {
+      debugPrint('$e');
+    }));
+  }
+
+  Future<void> flushShiftWorkspace() async {
+    _saveShiftWorkspace();
+    await _workspaceWrite;
+  }
+
+  void _restoreShiftWorkspace() {
+    final raw = _workspacePrefs?.getString(_workspaceKey);
+    if (raw == null) return;
+    final row = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    final opened = DateTime.tryParse(row['openedAt'] as String? ?? '');
+    final now = DateTime.now();
+    if (row['remittanceSubmitted'] == true &&
+        opened != null &&
+        (opened.year != now.year ||
+            opened.month != now.month ||
+            opened.day != now.day)) return;
+    _currentShiftId = row['shiftId'] as String;
+    _sessionShiftType = row['shiftType'] as String?;
+    _shiftOpenedAt = row['openedAt'] as String?;
+    _shiftSessionRowCreated = row['rowCreated'] == true;
+    _closingReadingsSubmitted = row['closingSubmitted'] == true;
+    _remittanceSubmitted = row['remittanceSubmitted'] == true;
+    _appliedPriceIds
+      ..clear()
+      ..addAll((row['appliedPriceIds'] as List? ?? []).cast<String>());
+    _nozzles = (row['nozzles'] as List)
+        .map((r) => NozzleItem.fromJson(Map<String, dynamic>.from(r as Map)))
+        .toList();
+  }
+
+  Future<void> prepareAuthenticatedShift(UserProfile user) async {
+    if (user.role != UserRole.attendant) return;
+    if (_workspacePrefs == null) await initializeLocalPersistence();
+    await _workspaceWrite;
+    final key = 'shift_workspace_${user.stationId}/${user.id}';
+    final raw = _workspacePrefs!.getString(key);
+    final cached = raw == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    final repo = SupabaseRepository.instance;
+    final authId = repo.authUserId;
+    final result = await repo.openOrResumeShift(
+        user.stationId!, cached['shiftId'] as String? ?? repo.generateUuid());
+    if (repo.authUserId != authId)
+      throw StateError('Your sign-in session changed.');
+    _waitingShiftProfileId = user.id;
+    _waitingShiftMessage = switch (result['waiting_reason']) {
+      'previous_handover' =>
+        'Your pumps are assigned. Wait for the previous attendant to submit closing readings and handover, then check again.',
+      'pump_or_price_setup' =>
+        'Your pumps are assigned. Ask your manager to check the pump status and selling prices, then check again.',
+      _ => null,
+    };
+    if (result['shift'] == null) {
+      if (!await _workspacePrefs!.remove(key))
+        throw StateError('Could not clear the old shift session.');
+      return;
+    }
+    final row = Map<String, dynamic>.from(result['shift'] as Map);
+    if (row['opened_by'] != user.id)
+      throw StateError('This shift does not belong to your account.');
+    final same = cached['shiftId'] == row['id'];
+    final workspace = {
+      'shiftId': row['id'],
+      'shiftType': row['shift_type'] == 'morning' ? 'Morning' : 'Evening',
+      'openedAt': row['opened_at'],
+      'rowCreated': true,
+      'closingSubmitted': same
+          ? cached['closingSubmitted'] == true
+          : (result['pumps'] as List).isNotEmpty &&
+              (result['pumps'] as List)
+                  .every((n) => (n as Map)['closingReading'] != null),
+      'remittanceSubmitted': (same && cached['remittanceSubmitted'] == true) ||
+          row['status'] != 'open',
+      'appliedPriceIds': same ? cached['appliedPriceIds'] ?? [] : [],
+      'nozzles': (result['pumps'] as List).map((pump) {
+        if (!same) return pump;
+        return (cached['nozzles'] as List? ?? [])
+                .where((saved) =>
+                    saved is Map && saved['id'] == (pump as Map)['id'])
+                .firstOrNull ??
+            pump;
+      }).toList(),
+    };
+    if (!await _workspacePrefs!.setString(key, jsonEncode(workspace)))
+      throw StateError('Could not save shift session.');
+  }
+
+  @override
+  void notifyListeners() {
+    _saveShiftWorkspace();
+    super.notifyListeners();
+  }
+
+  /// Central role gate for every money-moving mutator.
+  /// A blocked action must never reach the local ledger, the outbox or the server.
+  bool _roleAllows(Set<UserRole> roles) =>
+      currentUser.isActive && roles.contains(currentUser.role);
+
+  void _requireRole(Set<UserRole> roles, String action) {
+    if (currentUser.isActive &&
+        currentUser.role == UserRole.attendant &&
+        roles.contains(UserRole.attendant) &&
+        !hasAssignedShift) {
+      throw StateError(
+          'Ask your manager to assign pumps for this shift before recording sales.');
+    }
+    if (!_roleAllows(roles)) {
+      throw StateError(
+          '$action is restricted to ${roles.map((r) => r.name).join(', ')}.');
+    }
+  }
+
+  void _requireCashier(String action) {
+    if (!currentUser.canActAsCashier) {
+      throw StateError(
+          '$action is restricted to cashier accounts and managers with cashier access. Ask the director to enable it.');
+    }
+  }
+
+  Future<bool> setManagerCashierEnabled(String profileId, bool enabled) async {
+    if (!_roleAllows({UserRole.director})) return false;
+    final owner = _syncService.captureOwner;
+    if (!await SupabaseRepository.instance
+            .setManagerCashierEnabled(profileId, enabled) ||
+        !_syncService.isCurrentOwner(owner)) return false;
+    final index = _staff
+        .indexWhere((p) => p.id == profileId && p.role == UserRole.manager);
+    if (index >= 0) _staff[index] = _staff[index].withCashierEnabled(enabled);
+    notifyListeners();
+    return true;
+  }
+
+  bool _refreshingResponsibilities = false;
+  Future<void> refreshManagerResponsibilities() async {
+    if (_refreshingResponsibilities ||
+        currentUser.role != UserRole.manager ||
+        !currentUser.isActive) return;
+    final owner = _syncService.captureOwner;
+    _refreshingResponsibilities = true;
+    try {
+      final repo = SupabaseRepository.instance;
+      final enabled = await repo.fetchOwnCashierAccess();
+      if (!_syncService.isCurrentOwner(owner)) return;
+      if (enabled != null)
+        _currentUser = _currentUser.withCashierEnabled(enabled);
+      final rows = await repo.fetchLiveTanks(currentStationCode);
+      if (!_syncService.isCurrentOwner(owner)) return;
+      for (final tank in _tanks) {
+        final row = rows.where((r) => r['code'] == tank.code).firstOrNull;
+        if (row == null) continue;
+        tank.lastDailyDipAt =
+            DateTime.tryParse(row['last_daily_dip_at']?.toString() ?? '');
+      }
+      notifyListeners();
+    } finally {
+      _refreshingResponsibilities = false;
+    }
+  }
+
+  /// Only a manager's measured daily audit completes the morning check.
+  bool dailyDipConfirmed(LiveTankStock tank, DateTime now) =>
+      tank.lastDailyDipAt != null &&
+      BusinessDay.key(tank.lastDailyDipAt!) == BusinessDay.key(now);
+
+  bool dailyDipQueued(LiveTankStock tank, DateTime now) =>
+      _syncService.queue.any((item) =>
+          item.actionType == SyncActionType.tankDipAudit &&
+          item.ownerProfileId == currentUser.id &&
+          item.ownerStationId == currentStationId &&
+          item.status != SyncItemStatus.dead &&
+          item.status != SyncItemStatus.completed &&
+          item.payload['tank_code'] == tank.code &&
+          BusinessDay.key(DateTime.tryParse(
+                      item.payload['recorded_at']?.toString() ?? '') ??
+                  DateTime.fromMillisecondsSinceEpoch(0)) ==
+              BusinessDay.key(now));
 
   OperationsPolicy? _operationsPolicy;
   OperationsPolicy? get operationsPolicy => _operationsPolicy;
@@ -299,7 +528,8 @@ class StationAppState extends ChangeNotifier {
       double amount = 0,
       double litres = 0,
       int? nozzleNumber}) {
-    if (!currentUser.isActive ||
+    if (!hasAssignedShift ||
+        !currentUser.isActive ||
         currentUser.role != UserRole.attendant ||
         currentStationCode.isEmpty ||
         remittanceSubmitted ||
@@ -393,14 +623,27 @@ class StationAppState extends ChangeNotifier {
             entry.amount > policy.managerApprovalLimit) ||
         notes.trim().isEmpty) return false;
     final owner = _syncService.captureOwner;
+    final entryTankCode = entry.tankCode;
+    final stockBefore = (entryTankCode == null || entryTankCode.isEmpty)
+        ? null
+        : tanks.where((t) => t.code == entryTankCode).firstOrNull?.bookStock;
     final result = await SupabaseRepository.instance
         .reviewShiftAdjustment(id, approved, notes.trim());
     if (result == null || !_syncService.isCurrentOwner(owner)) return false;
     _shiftAdjustments[id] = result;
     if (result.isApproved &&
         result.kind == ShiftAdjustmentKind.calibrationReturn) {
-      final tank = tanks.where((t) => t.code == result.tankCode).firstOrNull;
-      if (tank != null) tank.bookStock += result.litres;
+      // The review RPC restores the book stock atomically on the server. The
+      // local figure only mirrors that restore, and only while it has not been
+      // refreshed from the server in the meantime — otherwise the same litres
+      // would be added twice.
+      final resultTankCode = result.tankCode;
+      final tank = (resultTankCode == null || resultTankCode.isEmpty)
+          ? null
+          : tanks.where((t) => t.code == resultTankCode).firstOrNull;
+      if (tank != null && tank.bookStock == stockBefore) {
+        tank.bookStock += result.litres;
+      }
     }
     // Stock restoration for calibration is applied atomically by the review RPC.
     // Physical dip remains an actual measurement, never an estimated adjustment.
@@ -430,9 +673,11 @@ class StationAppState extends ChangeNotifier {
   UserProfile get currentUser => _currentUser;
 
   void setCurrentUser(UserProfile user) {
+    _saveShiftWorkspace();
     if (_currentUser.id != user.id) {
       _currentShiftId = null;
       _shiftSessionRowCreated = false;
+      _sessionShiftType = null;
       resetShiftProgress();
     }
     _currentUser = user;
@@ -441,17 +686,25 @@ class StationAppState extends ChangeNotifier {
         authUserId: SupabaseRepository.instance.authUserId,
         stationId: _currentStationId);
     if (user.role == UserRole.attendant) {
-      openShiftSession();
+      _restoreShiftWorkspace();
+      if (_currentShiftId == null) _nozzles.clear();
     }
     notifyListeners();
   }
 
   void clearSession() {
+    _saveShiftWorkspace();
     _syncService.bindOwner();
     _currentUser = UserProfile.signedOut;
+    _otherCashOutflows = 0;
+    _otherCashOutflowsDay = null;
+    _otherCashOutflowsLoaded = false;
     _currentShiftId = null;
     _shiftSessionRowCreated = false;
+    _sessionShiftType = null;
     resetShiftProgress();
+    // A signed out tablet must not keep acting for a branch.
+    SupabaseRepository.instance.setRequestStation(code: '', id: '');
     notifyListeners();
   }
 
@@ -460,15 +713,77 @@ class StationAppState extends ChangeNotifier {
   String? _currentShiftId;
   bool _shiftSessionRowCreated = false;
 
-  String get currentShiftId =>
-      _currentShiftId ??= SupabaseRepository.instance.generateUuid();
+  /// The shift type of the session that was opened. It is captured once so a
+  /// shift that is handed over after the 14:00 boundary is still reported as
+  /// the shift it actually was (the database stores one row per shift type).
+  String? _sessionShiftType;
+
+  String get currentShiftId {
+    if (_currentShiftId == null &&
+        currentUser.role == UserRole.attendant &&
+        SupabaseRepository.instance.isConnected) return '';
+    return _currentShiftId ??= SupabaseRepository.instance.generateUuid();
+  }
 
   String _shiftTypeNow() => DateTime.now().hour < 14 ? 'Morning' : 'Evening';
+
+  String? _waitingShiftProfileId, _waitingShiftMessage;
+  String? get shiftStartMessage =>
+      _waitingShiftProfileId == currentUser.id ? _waitingShiftMessage : null;
+
+  bool get hasAssignedShift =>
+      _currentShiftId != null && _nozzles.isNotEmpty && !_remittanceSubmitted;
+  Future<bool> checkAssignedShift() async {
+    if (currentUser.role != UserRole.attendant ||
+        !currentUser.isActive ||
+        !SupabaseRepository.instance.isConnected) return false;
+    final owner = _syncService.captureOwner;
+    final user = currentUser;
+    await prepareAuthenticatedShift(user);
+    if (!_syncService.isCurrentOwner(owner)) return false;
+    _currentShiftId = null;
+    _shiftSessionRowCreated = false;
+    _sessionShiftType = null;
+    _shiftOpenedAt = null;
+    _closingReadingsSubmitted = false;
+    _remittanceSubmitted = false;
+    _appliedPriceIds.clear();
+    _nozzles.clear();
+    _restoreShiftWorkspace();
+    notifyListeners();
+    return hasAssignedShift;
+  }
+
+  Future<bool> editStartingMeter(
+      String pumpId, String name, double reading, String reason) async {
+    if (!_roleAllows({UserRole.director})) return false;
+    final owner = _syncService.captureOwner;
+    if (!await SupabaseRepository.instance
+            .editStartingMeter(pumpId, name, reading, reason) ||
+        !_syncService.isCurrentOwner(owner)) return false;
+    final pump = _nozzles.where((p) => p.id == pumpId).firstOrNull;
+    if (pump != null) {
+      final index = _nozzles.indexWhere((p) => p.id == pumpId);
+      _nozzles[index] = NozzleItem.fromJson({
+        ...pump.toJson(),
+        'openingReading': reading,
+        'displayName': name.trim()
+      });
+    }
+    notifyListeners();
+    return true;
+  }
+
+  /// Label of the running shift: the type captured when the shift was opened,
+  /// falling back to the current time slot for sessions without a shift row.
+  String get currentShiftLabel => _sessionShiftType ?? _shiftTypeNow();
 
   /// Queue the shift_sessions row once per opened session
   void openShiftSession() {
     if (_shiftSessionRowCreated) return;
     _shiftSessionRowCreated = true;
+    _sessionShiftType = _shiftTypeNow();
+    _shiftOpenedAt = DateTime.now().toIso8601String();
     _syncService.enqueue(
       actionType: SyncActionType.shiftSession,
       payload: {
@@ -477,7 +792,7 @@ class StationAppState extends ChangeNotifier {
         'attendant_id': _currentUser.id,
         'shift_type': _shiftTypeNow(),
         'status': 'open',
-        'opened_at': DateTime.now().toIso8601String(),
+        'opened_at': _shiftOpenedAt,
       },
     );
   }
@@ -493,6 +808,7 @@ class StationAppState extends ChangeNotifier {
         actionType: SyncActionType.notification,
         payload: {
           'id': n.id,
+          'station_id': currentStationId,
           'title': n.title,
           'message': n.message,
           'type': n.type.name,
@@ -574,6 +890,41 @@ class StationAppState extends ChangeNotifier {
   final List<ShiftSubmission> _submissions = [];
   List<ShiftSubmission> get submissions => List.unmodifiable(_submissions);
 
+  @visibleForTesting
+  void setAssignedShiftForTesting(
+      {required List<NozzleItem> pumps, String? shiftId}) {
+    if (kReleaseMode) throw StateError('Test fixtures are disabled');
+    if (currentUser.role != UserRole.attendant || pumps.isEmpty)
+      throw StateError('An attendant and at least one pump are required');
+    _currentShiftId = shiftId ?? SupabaseRepository.instance.generateUuid();
+    _shiftSessionRowCreated = true;
+    _shiftOpenedAt = DateTime.now().toUtc().toIso8601String();
+    _sessionShiftType = _shiftTypeNow();
+    _closingReadingsSubmitted = false;
+    _remittanceSubmitted = false;
+    _nozzles = pumps.map((p) => NozzleItem.fromJson(p.toJson())).toList();
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void setStaffForTesting(List<UserProfile> profiles) {
+    if (kReleaseMode) throw StateError('Test fixtures are disabled');
+    _staff = List.of(profiles);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void addSubmissionForTesting(ShiftSubmission submission) {
+    _submissions.add(submission);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void clearSubmissionsForTesting() {
+    _submissions.clear();
+    notifyListeners();
+  }
+
   // 6. Registered Credit Customers & Sales
   late List<CreditCustomer> _creditCustomers;
   List<CreditCustomer> get creditCustomers => _creditCustomers;
@@ -582,9 +933,30 @@ class StationAppState extends ChangeNotifier {
   final List<BranchExpense> _expenses = [];
   List<BranchExpense> get expenses => List.unmodifiable(_expenses);
 
+  @visibleForTesting
+  void addExpenseForTesting(BranchExpense expense) {
+    _expenses.add(expense);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void clearExpensesForTesting() {
+    _expenses.clear();
+    notifyListeners();
+  }
+
   // 8. Deliveries
   final List<FuelDeliveryRecord> _deliveries = [];
   List<FuelDeliveryRecord> get deliveries => List.unmodifiable(_deliveries);
+
+  // 8b. Historical Tank Dips & Daily Cash Counts
+  final List<Map<String, dynamic>> _tankDipHistory = [];
+  List<Map<String, dynamic>> get tankDipHistory =>
+      List.unmodifiable(_tankDipHistory);
+
+  final List<Map<String, dynamic>> _cashCountHistory = [];
+  List<Map<String, dynamic>> get cashCountHistory =>
+      List.unmodifiable(_cashCountHistory);
 
   // 9. Attendant Salary Ledger
   final List<SalaryAdjustment> _salaryAdjustments = [];
@@ -600,13 +972,39 @@ class StationAppState extends ChangeNotifier {
   final List<BankDepositRecord> _deposits = [];
   List<BankDepositRecord> get deposits => List.unmodifiable(_deposits);
 
+  @visibleForTesting
+  void addDepositForTesting(BankDepositRecord deposit) {
+    _deposits.add(deposit);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void clearDepositsForTesting() {
+    _deposits.clear();
+    notifyListeners();
+  }
+
   // 11. Staff & Attendants (§2.1–§2.4)
   List<UserProfile> _staff = [];
   List<UserProfile> get staff => List.unmodifiable(_staff);
 
   // 12. Intra-Shift Cash Drops & POS Transactions (§2.6, §4.1, §4.4)
+  String? _cashSubmissionsLoadError;
+  String? get cashSubmissionsLoadError => _cashSubmissionsLoadError;
   final List<InterimCashDrop> _cashDrops = [];
   List<InterimCashDrop> get cashDrops => List.unmodifiable(_cashDrops);
+
+  @visibleForTesting
+  void addCashDropForTesting(InterimCashDrop drop) {
+    _cashDrops.insert(0, drop);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void clearCashDropsForTesting() {
+    _cashDrops.clear();
+    notifyListeners();
+  }
 
   final List<PosTransaction> _posTransactions = [];
   List<PosTransaction> get posTransactions =>
@@ -626,23 +1024,32 @@ class StationAppState extends ChangeNotifier {
   }
 
   /// Total acknowledged cash drops for an attendant
-  double totalAttendantAcknowledgedDrops([String? attendantId]) {
+  double totalAttendantAcknowledgedDrops(
+      [String? attendantId, String? shiftId]) {
     final targetId = attendantId ?? _currentUser.id;
+    final targetShiftId = shiftId ??
+        (attendantId != null && attendantId != _currentUser.id
+            ? null
+            : currentShiftId);
     return _cashDrops
         .where((d) =>
             d.attendantId == targetId &&
-            d.shiftId == currentShiftId &&
+            (targetShiftId == null || d.shiftId == targetShiftId) &&
             d.isAcknowledged)
         .fold(0.0, (sum, d) => sum + d.amount);
   }
 
   /// Total pending cash drops awaiting Cashier acknowledgement
-  double totalAttendantPendingDrops([String? attendantId]) {
+  double totalAttendantPendingDrops([String? attendantId, String? shiftId]) {
     final targetId = attendantId ?? _currentUser.id;
+    final targetShiftId = shiftId ??
+        (attendantId != null && attendantId != _currentUser.id
+            ? null
+            : currentShiftId);
     return _cashDrops
         .where((d) =>
             d.attendantId == targetId &&
-            d.shiftId == currentShiftId &&
+            (targetShiftId == null || d.shiftId == targetShiftId) &&
             !d.isAcknowledged)
         .fold(0.0, (sum, d) => sum + d.amount);
   }
@@ -700,6 +1107,26 @@ class StationAppState extends ChangeNotifier {
 
   // 13. Daily Cash Drawer State
   double _openingCash = 0.0;
+  bool _cashCountDirty = false;
+  final Map<String, Map<String, dynamic>> _cashRepayments = {};
+  DateTime? _cashDateOverride;
+  bool _isCashDay(DateTime date) =>
+      BusinessDay.key(date) ==
+      BusinessDay.key(_cashDateOverride ?? DateTime.now());
+  @visibleForTesting
+  void setCashBusinessDateForTesting(DateTime? date) {
+    _cashDateOverride = date;
+  }
+
+  void setOpeningCash(double amount) {
+    _requireCashier('Setting the opening cash float');
+    if (!amount.isFinite || amount < 0)
+      throw ArgumentError('Enter a non-negative opening float.');
+    _openingCash = amount;
+    _cashCountDirty = true;
+    notifyListeners();
+  }
+
   double get openingCash => _openingCash;
 
   final Map<int, int> _cashCounts = {
@@ -731,6 +1158,41 @@ class StationAppState extends ChangeNotifier {
     final repo = SupabaseRepository.instance;
     if (!repo.isConnected || _isSyncingWithRemote) return;
 
+    // When no staff session is active (e.g. at initial startup or on the login screen),
+    // only sync the public station catalog so the tablet/kiosk can bind its station.
+    // Private operational tables are protected by RLS and require an authenticated session.
+    if (!currentUser.isActive || repo.authUserId == null) {
+      _isSyncingWithRemote = true;
+      notifyListeners();
+      try {
+        final remoteStations = await repo.fetchAllStations();
+        if (remoteStations.isNotEmpty) {
+          _stations = remoteStations;
+          final match = _stations.firstWhere(
+            (s) => s.code.toUpperCase() == _currentStationCode.toUpperCase(),
+            orElse: () => _stations.first,
+          );
+          if (_currentStationId != match.id) {
+            _syncService.bindOwner(
+                profileId: _currentUser.id,
+                authUserId: repo.authUserId,
+                stationId: match.id);
+          }
+          _currentStationId = match.id;
+          _currentStationCode = match.code;
+          _currentStationName = match.name;
+          _hasInterlockedTanks = match.hasInterlockedTanks;
+          repo.setRequestStation(code: match.code, id: match.id);
+        }
+      } catch (e) {
+        debugPrint('Public station discovery handled: ');
+      } finally {
+        _isSyncingWithRemote = false;
+        notifyListeners();
+      }
+      return;
+    }
+
     _isSyncingWithRemote = true;
     notifyListeners();
 
@@ -755,6 +1217,8 @@ class StationAppState extends ChangeNotifier {
         _currentStationCode = match.code;
         _currentStationName = match.name;
         _hasInterlockedTanks = match.hasInterlockedTanks;
+        // Prove the active branch to the database on every request.
+        repo.setRequestStation(code: match.code, id: match.id);
       }
 
       final stationInfo = await repo.fetchStationInfo(_currentStationCode);
@@ -771,13 +1235,44 @@ class StationAppState extends ChangeNotifier {
         _currentStationName = stationInfo['name'] ?? _currentStationName;
       }
 
+      // Dispatch all independent station queries concurrently for low-latency parallel loading
+      final pricesFuture = repo.fetchLivePrices(_currentStationCode);
+      final tanksFuture = repo.fetchLiveTanks(_currentStationCode);
+      final nozzlesFuture = repo.fetchLiveNozzles(_currentStationCode);
+      final customersFuture = repo.fetchCreditLedger(_currentStationCode);
+      final expensesFuture = repo.fetchLiveExpenses(_currentStationCode);
+      final adjustmentsFuture = repo.fetchShiftAdjustments(currentStationCode);
+      final salaryFuture = repo.fetchLiveSalaryAdjustments(_currentStationCode);
+      final staffFuture = repo.fetchStationStaff(_currentStationCode);
+      final dropsFuture = repo.fetchInterimCashDrops(_currentStationCode);
+      final posFuture = repo.fetchShiftPosTransactions(_currentStationCode);
+      final depositsFuture = repo.fetchBankDeposits(_currentStationCode);
+      final cashAuditFuture = (_currentUser.isActive && _currentUser.role != UserRole.attendant)
+          ? repo.fetchCashAuditOpening(currentStationId)
+          : Future.value(null);
+      final cashRepaymentsFuture = (_currentUser.isActive && _currentUser.role != UserRole.attendant)
+          ? repo.fetchCashRepayments(currentStationId)
+          : Future.value(<Map<String, dynamic>>[]);
+      final cashCountHistoryFuture =
+          (_currentUser.isActive && _currentUser.role != UserRole.attendant)
+              ? repo.fetchRecentDailyCashCounts(_currentStationCode)
+              : Future.value(<Map<String, dynamic>>[]);
+      final tankDipHistoryFuture =
+          (_currentUser.isActive && _currentUser.role != UserRole.attendant)
+              ? repo.fetchTankDipHistory(_currentStationCode)
+              : Future.value(<Map<String, dynamic>>[]);
+      final deliveryHistoryFuture =
+          (_currentUser.isActive && _currentUser.role != UserRole.attendant)
+              ? repo.fetchFuelDeliveryHistory(_currentStationCode)
+              : Future.value(<Map<String, dynamic>>[]);
+
       // 1. Fetch live fuel prices
-      final prices = await repo.fetchLivePrices(_currentStationCode);
+      final prices = await pricesFuture;
       if (prices.containsKey('PMS')) _pmsPrice = prices['PMS']!;
       if (prices.containsKey('AGO')) _agoPrice = prices['AGO']!;
 
       // 2. Fetch live tanks
-      final remoteTanks = await repo.fetchLiveTanks(_currentStationCode);
+      final remoteTanks = await tanksFuture;
       if (remoteTanks.isNotEmpty) {
         _tanks = remoteTanks.map((r) {
           final prodMap = r['fuel_products'] as Map?;
@@ -790,17 +1285,34 @@ class StationAppState extends ChangeNotifier {
             capacity: (r['capacity_litres'] as num).toDouble(),
             bookStock: (r['calculated_stock_litres'] as num).toDouble(),
             physicalDip: (r['current_dip_litres'] as num).toDouble(),
-            lastDipTime: DateTime.now(),
+            lastDipTime:
+                DateTime.tryParse(r['last_dip_at']?.toString() ?? '') ??
+                    DateTime.fromMillisecondsSinceEpoch(0),
+            lastDailyDipAt:
+                DateTime.tryParse(r['last_daily_dip_at']?.toString() ?? ''),
             isInterlocked: isInterlocked,
+            supplyGroup: r['supply_group'] as String?,
             isActiveSupply: true,
           );
         }).toList();
       }
 
       // 3. Fetch live nozzles & reconcile active supply
-      final remoteNozzles = await repo.fetchLiveNozzles(_currentStationCode);
+      var remoteNozzles = await nozzlesFuture;
+      if (_currentUser.role == UserRole.attendant) {
+        final assignedIds = _currentShiftId == null
+            ? <String>{}
+            : _nozzles.map((p) => p.id).toSet();
+        remoteNozzles =
+            remoteNozzles.where((p) => assignedIds.contains(p['id'])).toList();
+      }
       if (remoteNozzles.isNotEmpty) {
+        final activeDrafts = {for (final n in _nozzles) n.id: n};
+        // Pumps that are still waiting in the outbox stay visible until the
+        // server has them.
+        final pendingPumps = _nozzles.where((n) => n.isPendingSync).toList();
         final activeTankCodes = <String>{};
+        final remoteIds = <String>{};
         _nozzles = remoteNozzles.map((r) {
           final prodMap = r['fuel_products'] as Map?;
           final prod = prodMap?['code'] ?? 'Unknown';
@@ -809,9 +1321,11 @@ class StationAppState extends ChangeNotifier {
           activeTankCodes.add(tankCode);
           final numVal = r['nozzle_number'] as int;
           final price = prod == 'PMS' ? _pmsPrice : _agoPrice;
+          final id = r['id'] as String;
+          remoteIds.add(id);
 
           return NozzleItem(
-            id: r['id'] as String,
+            id: id,
             displayName: r['display_name'] as String?,
             nozzleNumber: numVal,
             productName: prod as String,
@@ -822,6 +1336,51 @@ class StationAppState extends ChangeNotifier {
           );
         }).toList();
 
+        if (_currentUser.role == UserRole.attendant &&
+            _currentShiftId != null) {
+          // A remote refresh must never replace the active shift's meter draft.
+          for (var i = 0; i < _nozzles.length; i++) {
+            final draft = activeDrafts[_nozzles[i].id];
+            if (draft != null) _nozzles[i] = draft;
+          }
+          if (!_remittanceSubmitted && _shiftOpenedAt != null) {
+            final directives = await repo.fetchPriceDirectives(
+                currentStationId, _shiftOpenedAt!);
+            for (final directive in directives) {
+              final id = directive['id']?.toString();
+              final cutoffs = directive['meter_snapshots'];
+              if (id == null ||
+                  _appliedPriceIds.contains(id) ||
+                  cutoffs is! Map) continue;
+              final price = (directive['new_price'] as num?)?.toDouble();
+              if (price == null || !price.isFinite || price <= 0) continue;
+              for (final pump in _nozzles
+                  .where((p) => p.productName == directive['product'])) {
+                final cutoff =
+                    (cutoffs[pump.nozzleNumber.toString()] as num?)?.toDouble();
+                if (cutoff == null || cutoff < pump.openingReading) continue;
+                final closing = pump.closingReading;
+                pump.applyPriceCutoff(cutoff, price);
+                if (closing != null && closing >= cutoff)
+                  pump.closingReading = closing;
+              }
+              _appliedPriceIds.add(id);
+            }
+          }
+        }
+
+        for (final pending in pendingPumps) {
+          if (!remoteIds.contains(pending.id)) {
+            _nozzles.add(pending);
+          }
+        }
+        _nozzles.sort((a, b) {
+          if (a.isPendingSync != b.isPendingSync) {
+            return a.isPendingSync ? 1 : -1;
+          }
+          return a.nozzleNumber.compareTo(b.nozzleNumber);
+        });
+
         // Reconcile active supply on interlocked tanks
         for (final t in _tanks) {
           t.isActiveSupply = activeTankCodes.contains(t.code);
@@ -829,13 +1388,13 @@ class StationAppState extends ChangeNotifier {
       }
 
       // 4. Fetch live credit customers
-      final remoteCustomers = await repo.fetchCreditLedger(_currentStationCode);
+      final remoteCustomers = await customersFuture;
       if (remoteCustomers.isNotEmpty) {
         _creditCustomers = remoteCustomers;
       }
 
       // 5. Fetch live expenses
-      final remoteExpenses = await repo.fetchLiveExpenses(_currentStationCode);
+      final remoteExpenses = await expensesFuture;
       _expenses.clear();
       for (final e in remoteExpenses) {
         _expenses.add(
@@ -861,21 +1420,22 @@ class StationAppState extends ChangeNotifier {
 
       // 6. Fetch live salary adjustments
       final remoteAdjustments =
-          await repo.fetchShiftAdjustments(currentStationCode);
+          await adjustmentsFuture;
       if (remoteAdjustments != null) {
         for (final entry in remoteAdjustments) {
           _shiftAdjustments[entry.id] = entry;
         }
       }
-      final remoteSalary =
-          await repo.fetchLiveSalaryAdjustments(_currentStationCode);
+      final remoteSalary = await salaryFuture;
       _salaryAdjustments.clear();
       for (final s in remoteSalary) {
         _salaryAdjustments.add(
           SalaryAdjustment(
             id: s['id'] as String,
+            attendantId: s['attendant_id']?.toString(),
+            stationId: s['station_id']?.toString(),
             attendantName: s['attendant_name'] ?? 'Attendant',
-            station: s['station_name'] ?? _currentStationName,
+            station: s['station'] ?? s['station_name'] ?? _currentStationName,
             shiftRef: s['shift_ref'] ?? 'Shift',
             amount: (s['amount'] as num).toDouble(),
             status: s['status'] ?? 'Pending Review',
@@ -886,35 +1446,99 @@ class StationAppState extends ChangeNotifier {
       }
 
       // 7. Fetch live staff profiles (§2.1–§2.4)
-      final remoteStaff = await repo.fetchStationStaff(_currentStationCode);
+      final remoteStaff = await staffFuture;
       if (remoteStaff.isNotEmpty) {
+        // Staff onboarded while offline stay on the roster until the server
+        // has their profile.
+        final pendingStaff = _staff.where((s) => s.isPendingSync).toList();
+        final remoteIds = remoteStaff.map((s) => s.id).toSet();
         _staff = remoteStaff;
+        final self =
+            remoteStaff.where((p) => p.id == _currentUser.id).firstOrNull;
+        if (self != null) _currentUser = self;
+        for (final pending in pendingStaff) {
+          if (!remoteIds.contains(pending.id)) {
+            _staff.add(pending);
+          }
+        }
       }
 
       // 8. Fetch live interim cash drops (§2.6)
-      final remoteDrops = await repo.fetchInterimCashDrops(_currentStationCode);
-      _cashDrops.clear();
-      _cashDrops.addAll(remoteDrops);
+      try {
+        final remoteDrops =
+            await dropsFuture;
+        _cashDrops
+          ..clear()
+          ..addAll(remoteDrops);
+        _cashSubmissionsLoadError = null;
+      } catch (_) {
+        _cashSubmissionsLoadError =
+            'Cash submissions could not load. Previously loaded amounts may be out of date. Connect and retry.';
+      }
 
       // 9. Fetch live in-between POS & bank transfer sales (§4.4)
       final remotePos =
-          await repo.fetchShiftPosTransactions(_currentStationCode);
+          await posFuture;
       _posTransactions.clear();
       _posTransactions.addAll(remotePos);
 
       // 10. Fetch live bank deposits (§4.3, §5.5)
-      final remoteDeposits = await repo.fetchBankDeposits(_currentStationCode);
+      final remoteDeposits = await depositsFuture;
       _deposits.clear();
       _deposits.addAll(remoteDeposits);
+      if (_currentUser.isActive && _currentUser.role != UserRole.attendant) {
+        final cashSnapshot = await cashAuditFuture;
+        if (cashSnapshot != null && !_cashCountDirty) {
+          _openingCash =
+              (cashSnapshot['opening_cash'] as num?)?.toDouble() ?? 0;
+          for (final denomination in _cashCounts.keys) {
+            _cashCounts[denomination] =
+                (cashSnapshot['count_$denomination'] as num?)?.toInt() ?? 0;
+          }
+        }
+        final receipts = await cashRepaymentsFuture;
+        for (final receipt in receipts) {
+          _cashRepayments[receipt['id'] as String] = receipt;
+        }
+      }
 
       // 11. Fetch remittances read back for the cashier verification queue
-      final remoteRemittances = await repo.fetchRemittanceRecords();
+      final remoteRemittances =
+          await repo.fetchRemittanceRecords(stationCode: _currentStationCode);
       final mergedRemittances = <ShiftSubmission>[];
       for (final row in remoteRemittances) {
         final id = row['id']?.toString();
         if (id == null || id.isEmpty) continue;
-        if (_submissions.any((s) => s.id == id)) continue;
 
+        final remoteStatus =
+            _remittanceStatusFromRemote(row['status']?.toString());
+        final remoteComment = row['cashier_notes']?.toString() ?? '';
+        final remoteVerifiedAt = row['verified_at'] != null
+            ? DateTime.tryParse(row['verified_at'].toString())
+            : null;
+
+        // Reconcile the cashier's decision into the submission that is already
+        // on screen. Skipping known rows kept a verified (or flagged) shift
+        // showing as pending for the rest of the session.
+        final existing = _submissions.where((s) => s.id == id).firstOrNull;
+        if (existing != null &&
+            existing.cashDeclared ==
+                (row['cash_declared'] as num?)?.toDouble()) {
+          final remoteDecided = remoteStatus == 'Verified' ||
+              remoteStatus == 'Flagged Unresolved';
+          final localDecided = existing.status == 'Verified' ||
+              existing.status == 'Flagged Unresolved';
+          // A decision is always applied; a plain "submitted" never downgrades
+          // a decision that has not been synced yet.
+          if (remoteDecided || !localDecided) {
+            existing.status = remoteStatus;
+          }
+          if (remoteComment.isNotEmpty) existing.cashierComment = remoteComment;
+          if (remoteVerifiedAt != null) existing.verifiedAt = remoteVerifiedAt;
+          continue;
+        }
+
+        if (existing != null) _submissions.remove(existing);
         final profile = row['profiles'] is Map
             ? Map<String, dynamic>.from(row['profiles'] as Map)
             : null;
@@ -945,6 +1569,10 @@ class StationAppState extends ChangeNotifier {
             attendantId: row['attendant_id']?.toString() ?? '',
             attendantName: (profile?['display_name'] ??
                     profile?['full_name'] ??
+                    _staff
+                        .where((p) => p.id == row['attendant_id'])
+                        .firstOrNull
+                        ?.displayName ??
                     'Attendant')
                 .toString(),
             shiftType: createdAt.toLocal().hour < 14 ? 'Morning' : 'Evening',
@@ -980,8 +1608,8 @@ class StationAppState extends ChangeNotifier {
                             d.isAcknowledged &&
                             !d.createdAt.isAfter(createdAt))
                         .fold(0.0, (sum, d) => sum + d.amount),
-            status: _remittanceStatusFromRemote(row['status']?.toString()),
-            cashierComment: row['cashier_notes']?.toString() ?? '',
+            status: remoteStatus,
+            cashierComment: remoteComment,
             verifiedAt: row['verified_at'] != null
                 ? DateTime.tryParse(row['verified_at'].toString())
                 : null,
@@ -992,6 +1620,172 @@ class StationAppState extends ChangeNotifier {
         _submissions.insertAll(0, mergedRemittances);
       }
 
+      // 11b. Restore credit sales (§4.8) for both the active shift and any
+      // queued shift submissions so the cashier can inspect itemized credit
+      // records across all shifts in the review queue.
+      final creditShiftIds = <String>{
+        if (currentShiftId.trim().isNotEmpty) currentShiftId,
+        ..._submissions
+            .map((s) => s.shiftId)
+            .where((id) => id.trim().isNotEmpty),
+      }.toList();
+      final remoteCreditSales = await repo.fetchCreditSalesForShifts(
+        creditShiftIds,
+      );
+      final remoteShiftNozzles = await repo.fetchShiftNozzleAssignmentsForShifts(
+        creditShiftIds,
+      );
+      if (remoteShiftNozzles.isNotEmpty) {
+        final byShift = <String, List<NozzleItem>>{};
+        for (final row in remoteShiftNozzles) {
+          final sid = row['shift_id']?.toString() ?? '';
+          final nid = row['nozzle_id']?.toString() ?? '';
+          if (sid.isEmpty || nid.isEmpty) continue;
+          final nMeta = row['nozzles'] is Map
+              ? Map<String, dynamic>.from(row['nozzles'] as Map)
+              : null;
+          final prodMeta = nMeta?['fuel_products'] is Map
+              ? Map<String, dynamic>.from(nMeta!['fuel_products'] as Map)
+              : null;
+          final tankMeta = nMeta?['tanks'] is Map
+              ? Map<String, dynamic>.from(nMeta!['tanks'] as Map)
+              : null;
+          final prod = prodMeta?['code']?.toString() ?? 'PMS';
+          final fallbackPrice = prod == 'AGO' ? _agoPrice : _pmsPrice;
+          final opening = (row['opening_reading'] as num?)?.toDouble() ?? 0.0;
+          final closing = (row['closing_reading'] as num?)?.toDouble();
+          byShift.putIfAbsent(sid, () => []).add(
+                NozzleItem(
+                  id: nid,
+                  displayName: nMeta?['display_name']?.toString(),
+                  nozzleNumber: (nMeta?['nozzle_number'] as num?)?.toInt() ?? 0,
+                  productName: prod,
+                  tankCode: tankMeta?['code']?.toString() ?? '',
+                  openingReading: opening,
+                  closingReading: closing,
+                  pricePerLitre:
+                      (row['price_per_litre'] as num?)?.toDouble() ??
+                          fallbackPrice,
+                  isOpeningConfirmed: true,
+                ),
+              );
+        }
+        for (var i = 0; i < _submissions.length; i++) {
+          final existing = _submissions[i];
+          final hydrated = byShift[existing.shiftId];
+          if (existing.nozzles.isEmpty &&
+              hydrated != null &&
+              hydrated.isNotEmpty) {
+            hydrated.sort((a, b) => a.nozzleNumber.compareTo(b.nozzleNumber));
+            _submissions[i] = ShiftSubmission(
+              id: existing.id,
+              shiftId: existing.shiftId,
+              attendantName: existing.attendantName,
+              attendantId: existing.attendantId,
+              shiftType: existing.shiftType,
+              submittedAt: existing.submittedAt,
+              nozzles: hydrated,
+              expectedSalesValue: existing.expectedSalesValue,
+              approvedPumpExpenses: existing.approvedPumpExpenses,
+              approvedNonSaleFuel: existing.approvedNonSaleFuel,
+              cashDeclared: existing.cashDeclared,
+              posCardDeclared: existing.posCardDeclared,
+              posTransferDeclared: existing.posTransferDeclared,
+              bankTransferDeclared: existing.bankTransferDeclared,
+              creditSalesDeclared: existing.creditSalesDeclared,
+              evidencePhotos: existing.evidencePhotos,
+              cashDrops: existing.cashDrops,
+              posTransactions: existing.posTransactions,
+              finalCashHandover: existing.finalCashHandover,
+              status: existing.status,
+              cashierComment: existing.cashierComment,
+              verifiedAt: existing.verifiedAt,
+            );
+          }
+        }
+      }
+      final remoteCashCounts = await cashCountHistoryFuture;
+      if (remoteCashCounts.isNotEmpty) {
+        _cashCountHistory
+          ..clear()
+          ..addAll(remoteCashCounts);
+      }
+      final remoteTankDips = await tankDipHistoryFuture;
+      if (remoteTankDips.isNotEmpty) {
+        _tankDipHistory
+          ..clear()
+          ..addAll(remoteTankDips);
+      }
+      final remoteDeliveries = await deliveryHistoryFuture;
+      for (final row in remoteDeliveries) {
+        final delId = row['id']?.toString() ?? '';
+        if (delId.isEmpty || _deliveries.any((d) => d.id == delId)) continue;
+        final refs = row['waybill_references'];
+        _deliveries.add(
+          FuelDeliveryRecord(
+            id: delId,
+            tankCode: row['tank_code']?.toString() ?? '',
+            supplier: row['supplier']?.toString() ?? 'Supplier',
+            waybillNumber: row['waybill_number']?.toString() ?? '',
+            statedLitres: (row['stated_litres'] as num?)?.toDouble() ?? 0.0,
+            dipBefore: (row['dip_before'] as num?)?.toDouble() ?? 0.0,
+            dipAfter: (row['dip_after'] as num?)?.toDouble() ?? 0.0,
+            receivedLitres:
+                (row['received_litres'] as num?)?.toDouble() ?? 0.0,
+            discrepancy: (row['discrepancy'] as num?)?.toDouble() ?? 0.0,
+            purchasePricePerLitre:
+                (row['purchase_price'] as num?)?.toDouble() ?? 0.0,
+            deliveredAt: DateTime.tryParse(
+                  row['created_at']?.toString() ?? '',
+                ) ??
+                DateTime.now(),
+            waybillReferences: refs is List
+                ? refs.map((e) => e.toString()).toList()
+                : const [],
+          ),
+        );
+      }
+      _deliveries.sort((a, b) => b.deliveredAt.compareTo(a.deliveredAt));
+      for (final row in remoteCreditSales) {
+        final saleId = row['id']?.toString();
+        if (saleId == null || saleId.isEmpty) continue;
+        if (_creditSalesRecords.any((c) => c.id == saleId)) continue;
+        final customerId = row['customer_id']?.toString() ?? '';
+        final customer =
+            _creditCustomers.where((c) => c.id == customerId).firstOrNull;
+        final nozzleId = row['nozzle_id']?.toString();
+        final nozzle = _nozzles.where((n) => n.id == nozzleId).firstOrNull;
+        _creditSalesRecords.insert(
+          0,
+          ShiftCreditSaleRecord(
+            id: saleId,
+            shiftId: row['shift_id']?.toString() ?? currentShiftId,
+            attendantId: row['attendant_id']?.toString() ?? '',
+            customerId: customerId,
+            customerName: customer?.name ?? 'Credit customer',
+            nozzleNumber: (row['nozzle_number'] as num?)?.toInt() ??
+                nozzle?.nozzleNumber ??
+                0,
+            pumpId: nozzleId,
+            pumpName: nozzle?.label,
+            litres: (row['litres'] as num?)?.toDouble() ?? 0.0,
+            amount: (row['amount'] as num?)?.toDouble() ??
+                (row['total_amount'] as num?)?.toDouble() ??
+                0.0,
+            vehiclePlate: row['vehicle_number']?.toString() ??
+                row['vehicle_reg']?.toString() ??
+                '',
+            driverName: row['driver_name']?.toString() ?? '',
+            recordedAt: DateTime.tryParse(
+                  row['created_at']?.toString() ??
+                      row['recorded_at']?.toString() ??
+                      '',
+                ) ??
+                DateTime.now(),
+          ),
+        );
+      }
+
       // 12. Fetch monthly payroll settlements (§4.7)
       final remoteSets = await repo.fetchPayrollSettlements();
       for (final s in remoteSets) {
@@ -1000,8 +1794,12 @@ class StationAppState extends ChangeNotifier {
         }
       }
 
+      await refreshBranchCashOutflows();
+
       // 13. Fetch operational notifications
-      final remoteNotifications = await repo.fetchNotifications();
+      final remoteNotifications = await repo.fetchNotifications(
+        role: _currentUser.role,
+      );
       if (remoteNotifications.isNotEmpty) {
         _notifService.replaceAll(remoteNotifications);
       }
@@ -1049,20 +1847,9 @@ class StationAppState extends ChangeNotifier {
   // REAL-TIME ACTIONS & RECONCILIATION LOGIC (PHASE 1 & PHASE 2 QUEUING)
   // ---------------------------------------------------------------------------
 
-  /// Persist absolute tank stock after every local mutation (C9)
-  void _enqueueTankStock(LiveTankStock t) {
-    _syncService.enqueue(
-      actionType: SyncActionType.tankStock,
-      payload: {
-        'tankCode': t.code,
-        'bookStock': t.bookStock,
-        'physicalDip': t.physicalDip,
-      },
-    );
-  }
-
   /// Attendant confirms opening reading on nozzle
   void confirmOpeningReading(int nozzleNumber) {
+    _requireRole({UserRole.attendant}, 'Confirming an opening reading');
     final idx = _nozzles.indexWhere((n) => n.nozzleNumber == nozzleNumber);
     if (idx != -1) {
       _nozzles[idx].isOpeningConfirmed = true;
@@ -1072,6 +1859,7 @@ class StationAppState extends ChangeNotifier {
 
   /// Record closing readings for current attendant shift
   void recordClosingReadings(Map<int, double> closingReadings) {
+    _requireRole({UserRole.attendant}, 'Recording closing readings');
     if (_currentStationCode.isEmpty ||
         _nozzles.isEmpty ||
         _nozzles.any((nozzle) => nozzle.pricePerLitre <= 0)) {
@@ -1090,6 +1878,8 @@ class StationAppState extends ChangeNotifier {
           'openingReading': _nozzles[idx].openingReading,
           'closingReading': entry.value,
           'pricePerLitre': _nozzles[idx].pricePerLitre,
+          'carriedLitres': _nozzles[idx].carriedLitres,
+          'carriedSalesValue': _nozzles[idx].carriedSalesValue,
         });
       }
     }
@@ -1120,6 +1910,22 @@ class StationAppState extends ChangeNotifier {
     List<PosTransaction>? posTransactions,
     double? finalCashHandover,
   }) {
+    _requireRole({UserRole.attendant}, 'Submitting a shift handover');
+    final shiftId = currentShiftId;
+
+    // A shift may only be handed over once. Submitting twice would deduct the
+    // metered sales from tank stock twice and declare the shift cash twice.
+    // While the handover is still awaiting verification the attendant may
+    // correct it: the amendment keeps the identity of the first declaration
+    // so the server refreshes one row instead of creating a second one.
+    final existingIndex = _submissions.indexWhere(
+        (s) => s.shiftId == shiftId && s.attendantId == _currentUser.id);
+    final existing = existingIndex >= 0 ? _submissions[existingIndex] : null;
+    if (existing != null && existing.status != 'Pending Verification') {
+      throw StateError(
+          'This shift has already been handed over. Ask the cashier to reopen it.');
+    }
+
     final expectedSales = _nozzles.fold(0.0, (s, n) => s + n.salesValue);
     final adjustments = currentShiftAdjustments;
     if (adjustments.hasPending)
@@ -1135,8 +1941,8 @@ class StationAppState extends ChangeNotifier {
     final totalExpected = expectedSales - adjustments.approvedFuelValue;
     if (totalExpected < 0)
       throw StateError('Non-sale value exceeds metered sales.');
-    final submissionId = SupabaseRepository.instance.generateUuid();
-    final shiftId = currentShiftId;
+    final submissionId =
+        existing?.id ?? SupabaseRepository.instance.generateUuid();
 
     final attendantDrops = drops ??
         _cashDrops
@@ -1154,9 +1960,9 @@ class StationAppState extends ChangeNotifier {
       shiftId: shiftId,
       attendantName: _currentUser.displayName,
       attendantId: _currentUser.id,
-      shiftType: _shiftTypeNow(),
+      shiftType: currentShiftLabel,
       submittedAt: DateTime.now(),
-      nozzles: List.from(_nozzles),
+      nozzles: _nozzles.map((n) => NozzleItem.fromJson(n.toJson())).toList(),
       expectedSalesValue: totalExpected,
       approvedPumpExpenses: adjustments.approvedExpenses,
       approvedNonSaleFuel: adjustments.approvedFuelValue,
@@ -1172,19 +1978,25 @@ class StationAppState extends ChangeNotifier {
       status: 'Pending Verification',
     );
 
-    _submissions.insert(0, sub);
-
-    // Deduct metered sales from tank stock
-    for (var n in _nozzles) {
-      if (n.litresSold > 0) {
-        final tank = _tanks.firstWhere(
-          (t) => t.code == n.tankCode,
-          orElse: () => _tanks.first,
-        );
-        tank.bookStock -= n.litresSold;
-        // Server applies an atomic delta with the remittance snapshot. Sending
-        // this absolute local stock would overwrite approved calibration returns.
-      }
+    if (existing != null) {
+      // An amendment replaces the pending declaration; it never creates a
+      // second handover for the same shift.
+      _submissions[existingIndex] = sub;
+    } else {
+      _submissions.insert(0, sub);
+    }
+    // Connected-tank allocation uses the server's audited switch cutoffs.
+    // Keep its last confirmed stock while a declaration is waiting to sync.
+    for (final tank in _tanks) {
+      if (tank.isInterlocked) continue;
+      final current = sub.nozzles
+          .where((n) => n.tankCode == tank.code)
+          .fold(0.0, (sum, n) => sum + n.litresSold);
+      final previous = existing?.nozzles
+              .where((n) => n.tankCode == tank.code)
+              .fold(0.0, (sum, n) => sum + n.litresSold) ??
+          0.0;
+      tank.bookStock -= current - previous;
     }
 
     // Dispatch to Offline Sync Service
@@ -1213,14 +2025,23 @@ class StationAppState extends ChangeNotifier {
         'bankTransferDeclared': bankTransfer,
         'creditSalesDeclared': credit,
         'evidencePhotos': sub.evidencePhotos,
+        // Declared electronic routes, so the cashier sees which merchant slip
+        // belongs to which collection channel.
+        'evidenceChannels': [
+          if (posCard > 0) 'pos_card',
+          if (posTransfer > 0) 'pos_transfer',
+          if (bankTransfer > 0) 'bank_transfer',
+        ],
       },
     );
 
     // In-app alert for Cashier
     _notifService.postNotification(
-      title: 'New Shift Remittance',
+      title: existing == null
+          ? 'New Shift Remittance'
+          : 'Shift Remittance Corrected',
       message:
-          '${_currentUser.displayName} submitted Morning shift remittance (${CurrencyFormatter.formatNaira(totalExpected)}).',
+          '${_currentUser.displayName} submitted $currentShiftLabel shift remittance (${CurrencyFormatter.formatNaira(totalExpected)}).',
       type: NotificationType.info,
       targetRole: UserRole.cashier,
       actionRouteName: '09 Verify Submission',
@@ -1234,7 +2055,15 @@ class StationAppState extends ChangeNotifier {
     required String submissionId,
     required String cashierComment,
   }) {
-    final sub = _submissions.firstWhere((s) => s.id == submissionId);
+    _requireCashier('Verifying a shift handover');
+    final submissionIndex =
+        _submissions.indexWhere((s) => s.id == submissionId);
+    if (submissionIndex < 0) {
+      throw StateError('That shift submission is no longer in the queue.');
+    }
+    final sub = _submissions[submissionIndex];
+    final blocker = verificationBlocker(sub, cashierComment);
+    if (blocker != null) throw StateError(blocker);
     sub.status = 'Verified';
     sub.cashierComment = cashierComment;
     sub.verifiedAt = DateTime.now();
@@ -1255,6 +2084,8 @@ class StationAppState extends ChangeNotifier {
       final adj = SalaryAdjustment(
         id: SupabaseRepository.instance.generateUuid(),
         attendantName: sub.attendantName,
+        attendantId: sub.attendantId,
+        stationId: currentStationId,
         station: _currentStationName,
         shiftRef: '${sub.shiftType} Shift (${sub.id})',
         amount: sub.variance,
@@ -1267,6 +2098,8 @@ class StationAppState extends ChangeNotifier {
         actionType: SyncActionType.shortageAdjustment,
         payload: {
           'id': adj.id,
+          'attendant_id': adj.attendantId,
+          'station_id': adj.stationId,
           'attendant_name': adj.attendantName,
           'station': adj.station,
           'shift_ref': adj.shiftRef,
@@ -1289,12 +2122,44 @@ class StationAppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Shared by the final action and its recommendation card. Scope collection
+  /// checks to this shift, not every shift belonging to the attendant.
+  String? verificationBlocker(ShiftSubmission sub, String comment) {
+    if (sub.status == 'Verified') return 'This shift is already verified.';
+    if (_cashDrops.any((d) =>
+        d.attendantId == sub.attendantId &&
+        d.shiftId == sub.shiftId &&
+        !d.isAcknowledged)) {
+      return 'Acknowledge this shift’s pending cash submissions first.';
+    }
+    if ((sub.posCardDeclared > 0 ||
+            sub.posTransferDeclared > 0 ||
+            sub.bankTransferDeclared > 0) &&
+        sub.evidencePhotos.isEmpty) {
+      return 'Payment evidence is required before verification.';
+    }
+    if (adjustmentsForShift(sub.shiftId, sub.attendantId)
+        .any((e) => e.isPending)) {
+      return 'Resolve this shift’s pending adjustments first.';
+    }
+    if (!sub.isBalanced && comment.trim().isEmpty) {
+      return 'Explain the shift difference before verifying.';
+    }
+    return null;
+  }
+
   /// Cashier flags shift submission as unresolved
   void flagShiftUnresolved({
     required String submissionId,
     required String cashierComment,
   }) {
-    final sub = _submissions.firstWhere((s) => s.id == submissionId);
+    _requireCashier('Flagging an unresolved shift');
+    final submissionIndex =
+        _submissions.indexWhere((s) => s.id == submissionId);
+    if (submissionIndex < 0) {
+      throw StateError('That shift submission is no longer in the queue.');
+    }
+    final sub = _submissions[submissionIndex];
     sub.status = 'Flagged Unresolved';
     sub.cashierComment = cashierComment;
 
@@ -1312,6 +2177,8 @@ class StationAppState extends ChangeNotifier {
     final flaggedAdj = SalaryAdjustment(
       id: SupabaseRepository.instance.generateUuid(),
       attendantName: sub.attendantName,
+      attendantId: sub.attendantId,
+      stationId: currentStationId,
       station: _currentStationName,
       shiftRef: '${sub.shiftType} Shift (${sub.id})',
       amount: sub.variance,
@@ -1324,6 +2191,8 @@ class StationAppState extends ChangeNotifier {
       actionType: SyncActionType.shortageAdjustment,
       payload: {
         'id': flaggedAdj.id,
+        'attendant_id': flaggedAdj.attendantId,
+        'station_id': flaggedAdj.stationId,
         'attendant_name': flaggedAdj.attendantName,
         'station': flaggedAdj.station,
         'shift_ref': flaggedAdj.shiftRef,
@@ -1354,8 +2223,17 @@ class StationAppState extends ChangeNotifier {
     required String driverName,
     List<String> evidencePhotos = const [],
   }) {
-    final customer = _creditCustomers.firstWhere((c) => c.id == customerId);
-    final nozzle = _nozzles.firstWhere((n) => n.nozzleNumber == nozzleNumber);
+    _requireRole({UserRole.attendant}, 'Recording a credit sale');
+    final customer =
+        _creditCustomers.where((c) => c.id == customerId).firstOrNull;
+    if (customer == null) {
+      throw StateError('That credit account is no longer available.');
+    }
+    final nozzle =
+        _nozzles.where((n) => n.nozzleNumber == nozzleNumber).firstOrNull;
+    if (nozzle == null) {
+      throw StateError('That pump is no longer available.');
+    }
     if (_currentStationCode.isEmpty || nozzle.pricePerLitre <= 0) {
       throw StateError(
           'Configure a station and retail price before recording a credit sale.');
@@ -1373,11 +2251,14 @@ class StationAppState extends ChangeNotifier {
       status: CustomerCreditStatus.current,
     );
 
-    // Record intra-shift credit sale for attendant reconciliation (§4.8)
+    // Record intra-shift credit sale for attendant reconciliation (§4.8).
+    // The row id is the uuid the server row will carry, so the local record
+    // and the persisted row are the same record (and a restart can restore it).
+    final saleId = SupabaseRepository.instance.generateUuid();
     _creditSalesRecords.insert(
       0,
       ShiftCreditSaleRecord(
-        id: 'CS-${DateTime.now().millisecondsSinceEpoch}',
+        id: saleId,
         shiftId: currentShiftId,
         attendantId: _currentUser.id,
         customerId: customerId,
@@ -1397,7 +2278,7 @@ class StationAppState extends ChangeNotifier {
     _syncService.enqueue(
       actionType: SyncActionType.creditSale,
       payload: {
-        'id': SupabaseRepository.instance.generateUuid(),
+        'id': saleId,
         'attendantId': _currentUser.id,
         'customerId': customerId,
         'customerName': customer.name,
@@ -1422,9 +2303,16 @@ class StationAppState extends ChangeNotifier {
     required String customerId,
     required double amount,
   }) {
-    if (amount <= 0) return;
+    _requireCashier('Recording a credit repayment');
+    if (!amount.isFinite || amount <= 0)
+      throw ArgumentError('Enter a positive repayment.');
 
+    final repaymentId = SupabaseRepository.instance.generateUuid();
     final idx = _creditCustomers.indexWhere((c) => c.id == customerId);
+    if (idx < 0 || amount > _creditCustomers[idx].outstanding) {
+      throw ArgumentError(
+          'Repayment exceeds the customer balance or customer is unavailable.');
+    }
     if (idx != -1) {
       final c = _creditCustomers[idx];
       _creditCustomers[idx] = CreditCustomer(
@@ -1438,11 +2326,20 @@ class StationAppState extends ChangeNotifier {
       );
     }
 
+    _cashRepayments[repaymentId] = {
+      'id': repaymentId,
+      'amount': amount,
+      'created_at': DateTime.now().toUtc().toIso8601String()
+    };
     _syncService.enqueue(
       actionType: SyncActionType.creditRepayment,
       payload: {
+        'id': repaymentId,
+        'stationId': currentStationId,
+        'recordedBy': currentUser.id,
         'customerId': customerId,
         'amount': amount,
+        'paymentMethod': 'cash',
       },
     );
 
@@ -1545,6 +2442,7 @@ class StationAppState extends ChangeNotifier {
         message:
             '${_currentUser.displayName} recorded ${CurrencyFormatter.formatNaira(amount)} for $category requiring approval.',
         type: NotificationType.warning,
+        targetRole: UserRole.manager,
         actionRouteName: '17 Manager Dashboard',
       );
     }
@@ -1587,6 +2485,7 @@ class StationAppState extends ChangeNotifier {
         message:
             'Expense of ${CurrencyFormatter.formatNaira(_expenses[idx].amount)} approved by ${_currentUser.displayName}.',
         type: NotificationType.info,
+        targetRole: UserRole.manager,
       );
 
       notifyListeners();
@@ -1616,11 +2515,25 @@ class StationAppState extends ChangeNotifier {
           'Rejected by ${_currentUser.displayName}: $reason';
       _expenses[idx].approvedAt = DateTime.now();
 
+      // A rejection is a decision: it must reach the ledger, otherwise the
+      // approver's answer is lost on the next sync.
+      _syncService.enqueue(
+        actionType: SyncActionType.branchExpense,
+        payload: {
+          'id': expenseId,
+          'status': 'Rejected',
+          'approved_by': _currentUser.displayName,
+          'approved_at': DateTime.now().toIso8601String(),
+          'notes': reason,
+        },
+      );
+
       _notifService.postNotification(
         title: 'EXPENSE REJECTED',
         message:
             'Expense of ${CurrencyFormatter.formatNaira(_expenses[idx].amount)} rejected: $reason.',
         type: NotificationType.critical,
+        targetRole: UserRole.manager,
       );
 
       notifyListeners();
@@ -1640,6 +2553,22 @@ class StationAppState extends ChangeNotifier {
     required double purchasePrice,
     List<String> waybillReferences = const [],
   }) {
+    _requireRole(
+        {UserRole.manager, UserRole.director}, 'Recording a fuel delivery');
+    final target = _tanks.where((t) => t.code == tankCode).firstOrNull;
+    if (target == null ||
+        supplier.trim().isEmpty ||
+        waybillNumber.trim().isEmpty ||
+        ![statedLitres, dipBefore, dipAfter, purchasePrice]
+            .every((v) => v.isFinite) ||
+        statedLitres <= 0 ||
+        purchasePrice <= 0 ||
+        dipBefore < 0 ||
+        dipAfter <= dipBefore ||
+        dipAfter > target.capacity) {
+      throw ArgumentError(
+          'Enter valid delivery details and tank measurements.');
+    }
     final received = (dipAfter > dipBefore) ? (dipAfter - dipBefore) : 0.0;
     final discrepancy = received - statedLitres;
     final delId = 'DEL-${DateTime.now().millisecondsSinceEpoch}';
@@ -1663,12 +2592,15 @@ class StationAppState extends ChangeNotifier {
     );
 
     // Update tank book stock and physical dip
-    final tank = _tanks.firstWhere((t) => t.code == tankCode);
+    final tank = _tanks.where((t) => t.code == tankCode).firstOrNull;
+    if (tank == null) {
+      throw StateError('That tank is no longer configured at this station.');
+    }
     tank.bookStock += received;
     tank.physicalDip = dipAfter;
     tank.lastDipTime = DateTime.now();
-    _enqueueTankStock(tank);
 
+    // Delivery and inventory movement are committed in one server transaction.
     // Queue in Offline Sync Engine
     _syncService.enqueue(
       actionType: SyncActionType.fuelDelivery,
@@ -1701,28 +2633,52 @@ class StationAppState extends ChangeNotifier {
   }
 
   /// Record Tank Dip Audit (§3.2, §3.3)
-  void recordTankDipAudit({
+  Future<void> recordTankDipAudit({
     required String tankCode,
     required double physicalDipLitres,
     required double dipStickCm,
-  }) {
-    final tank = _tanks.firstWhere((t) => t.code == tankCode);
-    tank.physicalDip = physicalDipLitres;
-    tank.lastDipTime = DateTime.now();
-    _enqueueTankStock(tank);
-
-    _syncService.enqueue(
+  }) async {
+    _requireRole({UserRole.manager}, 'Recording a tank dip audit');
+    final tank = _tanks.where((t) => t.code == tankCode).firstOrNull;
+    if (tank == null) {
+      throw StateError('That tank is no longer configured at this station.');
+    }
+    if (!physicalDipLitres.isFinite ||
+        physicalDipLitres < 0 ||
+        physicalDipLitres > tank.capacity ||
+        !dipStickCm.isFinite ||
+        dipStickCm < 0) {
+      throw ArgumentError(
+          'Enter a valid measured dip within the tank capacity.');
+    }
+    final owner = _syncService.captureOwner;
+    final measuredAt = DateTime.now();
+    await _syncService.enqueue(
       actionType: SyncActionType.tankDipAudit,
       payload: {
         'id': SupabaseRepository.instance.generateUuid(),
-        'tank_id': tankCode,
+        'station_id': currentStationId,
+        'tank_code': tankCode,
         'physical_dip_litres': physicalDipLitres,
         'dip_stick_cm': dipStickCm,
         'book_stock_litres': tank.bookStock,
         'variance_litres': physicalDipLitres - tank.bookStock,
-        'recorded_at': DateTime.now().toIso8601String(),
+        'recorded_at': measuredAt.toUtc().toIso8601String(),
       },
     );
+
+    if (!_syncService.isCurrentOwner(owner)) return;
+    tank.physicalDip = physicalDipLitres;
+    tank.lastDipTime = measuredAt;
+    _tankDipHistory.insert(0, {
+      'tank_code': tankCode,
+      'product': tank.product,
+      'physical_dip_litres': physicalDipLitres,
+      'dip_stick_cm': dipStickCm,
+      'book_stock_litres': tank.bookStock,
+      'variance_litres': physicalDipLitres - tank.bookStock,
+      'recorded_at': measuredAt.toIso8601String(),
+    });
 
     if (physicalDipLitres < tank.bookStock - 50) {
       _notifService.postNotification(
@@ -1763,26 +2719,39 @@ class StationAppState extends ChangeNotifier {
     required String reason,
     required Map<int, double> meterSnapshots,
   }) {
+    _requireRole({UserRole.director}, 'Authorising a retail price change');
+    if (!newPrice.isFinite ||
+        newPrice <= 0 ||
+        !{'PMS', 'AGO'}.contains(product)) {
+      throw ArgumentError('Invalid product or retail price.');
+    }
+    final affected = _nozzles.where((n) => n.productName == product).toList();
+    for (final n in affected) {
+      final cutoff = meterSnapshots[n.nozzleNumber];
+      if (cutoff == null ||
+          !cutoff.isFinite ||
+          cutoff < n.openingReading ||
+          (n.closingReading != null && cutoff < n.closingReading!)) {
+        throw ArgumentError(
+            'Enter a valid, non-decreasing cutoff for every affected pump.');
+      }
+    }
+    for (final n in affected) {
+      n.applyPriceCutoff(meterSnapshots[n.nozzleNumber]!, newPrice);
+    }
     if (product == 'PMS') {
       _pmsPrice = newPrice;
     } else {
       _agoPrice = newPrice;
     }
 
-    // Update active prices on nozzles and record snapshot as carry-forward baseline
-    for (var n in _nozzles) {
-      if (n.productName == product) {
-        if (meterSnapshots.containsKey(n.nozzleNumber)) {
-          n.openingReading = meterSnapshots[n.nozzleNumber]!;
-          n.closingReading = null;
-        }
-      }
-    }
-
     _syncService.enqueue(
       actionType: SyncActionType.priceChange,
       payload: {
         'id': SupabaseRepository.instance.generateUuid(),
+        // fuel_prices.station_id is the branch uuid: without it the directive
+        // row is invisible to every reader.
+        'station_id': _currentStationId,
         'product': product,
         'new_price': newPrice,
         'reason': reason,
@@ -1809,17 +2778,20 @@ class StationAppState extends ChangeNotifier {
   static final RegExp _uuidPattern = RegExp(
       r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
 
-  void _enqueueShortageStatusUpdate(SalaryAdjustment adj) {
+  void _enqueueShortageStatusUpdate(SalaryAdjustment adj, {String? reason}) {
     if (!_uuidPattern.hasMatch(adj.id)) return;
     _syncService.enqueue(
       actionType: SyncActionType.shortageAdjustment,
       payload: {
         'id': adj.id,
+        'attendant_id': adj.attendantId,
+        'station_id': adj.stationId,
         'attendant_name': adj.attendantName,
         'station': adj.station,
         'shift_ref': adj.shiftRef,
         'amount': adj.amount,
         'status': adj.status,
+        if (reason != null) 'decision_notes': reason,
         'recorded_at': adj.recordedAt.toIso8601String(),
       },
     );
@@ -1827,7 +2799,12 @@ class StationAppState extends ChangeNotifier {
 
   /// Director approves salary deduction
   void approveSalaryDeduction(String adjustmentId) {
-    final adj = _salaryAdjustments.firstWhere((a) => a.id == adjustmentId);
+    _requireRole({UserRole.director}, 'Approving a salary deduction');
+    final adj =
+        _salaryAdjustments.where((a) => a.id == adjustmentId).firstOrNull;
+    if (adj == null) {
+      throw StateError('That salary adjustment is no longer in the ledger.');
+    }
     adj.status = 'Salary Deduction Approved';
 
     _enqueueShortageStatusUpdate(adj);
@@ -1836,11 +2813,23 @@ class StationAppState extends ChangeNotifier {
   }
 
   /// Director waives attendant shortage
-  void waiveShortage(String adjustmentId) {
-    final adj = _salaryAdjustments.firstWhere((a) => a.id == adjustmentId);
+  void waiveShortage(String adjustmentId, {String reason = ''}) {
+    _requireRole({UserRole.director}, 'Waiving an attendant shortage');
+    if (reason.trim().length < 3) {
+      throw ArgumentError('Explain why this shortage is being waived.');
+    }
+    final adj =
+        _salaryAdjustments.where((a) => a.id == adjustmentId).firstOrNull;
+    if (adj == null) {
+      throw StateError('That salary adjustment is no longer in the ledger.');
+    }
+    if (adj.status.startsWith('Settled in Payroll')) {
+      throw StateError(
+          'This difference is already included in settled payroll.');
+    }
     adj.status = 'Waived by Director';
 
-    _enqueueShortageStatusUpdate(adj);
+    _enqueueShortageStatusUpdate(adj, reason: reason.trim());
 
     notifyListeners();
   }
@@ -1854,13 +2843,23 @@ class StationAppState extends ChangeNotifier {
     required double baseSalary,
     required String settledBy,
   }) {
-    // Find all adjustments for this attendant that are approved ('Salary Deduction Approved')
-    final approvedAdjustments = _salaryAdjustments.where((adj) {
-      final nameMatches = adj.attendantName.trim().toLowerCase() ==
-          attendantName.trim().toLowerCase();
-      final isApprovedShortage = adj.status == 'Salary Deduction Approved';
-      return nameMatches && isApprovedShortage;
-    }).toList();
+    _requireRole({UserRole.director}, 'Settling monthly payroll');
+    final period = DateFormat('MMMM yyyy').parseStrict(monthYear);
+    if (_payrollSettlements.any((s) =>
+        s.attendantId == attendantId &&
+        s.monthYear == monthYear &&
+        s.stationName == stationName)) {
+      throw StateError(
+          'Payroll is already queued or settled for this staff member and month.');
+    }
+    final approvedAdjustments = _salaryAdjustments
+        .where((adj) =>
+            adj.attendantId == attendantId &&
+            adj.stationId == currentStationId &&
+            adj.recordedAt.year == period.year &&
+            adj.recordedAt.month == period.month &&
+            adj.status == 'Salary Deduction Approved')
+        .toList();
 
     double totalShortages = 0.0;
     double totalExcesses = 0.0;
@@ -1871,6 +2870,8 @@ class StationAppState extends ChangeNotifier {
         totalExcesses += adj.amount;
       }
       adj.status = 'Settled in Payroll ($monthYear)';
+      // The ledger row has to carry the settled status too, otherwise the
+      // deduction stays "approved" on the server and is paid out again.
     }
 
     final netCalculated = (baseSalary - totalShortages + totalExcesses);
@@ -1878,7 +2879,7 @@ class StationAppState extends ChangeNotifier {
     final carriedDeficit = netCalculated < 0 ? netCalculated.abs() : 0.0;
 
     final settlement = MonthlyPayrollSettlement(
-      id: 'settlement-${DateTime.now().millisecondsSinceEpoch}-${attendantName.hashCode.abs()}',
+      id: SupabaseRepository.instance.generateUuid(),
       attendantId: attendantId,
       attendantName: attendantName,
       stationName: stationName,
@@ -1897,7 +2898,12 @@ class StationAppState extends ChangeNotifier {
 
     _syncService.enqueue(
       actionType: SyncActionType.salaryAdjustment,
-      payload: settlement.toJson(),
+      payload: {
+        ...settlement.toJson(),
+        'station_id': currentStationId,
+        'period_start': DateFormat('yyyy-MM-dd').format(period),
+        'adjustment_ids': approvedAdjustments.map((a) => a.id).toList()
+      },
     );
 
     _notifService.postNotification(
@@ -1918,6 +2924,7 @@ class StationAppState extends ChangeNotifier {
     required String monthYear,
     required String settledBy,
   }) {
+    _requireRole({UserRole.director}, 'Settling monthly payroll');
     final attendantStaff =
         _staff.where((s) => s.role == UserRole.attendant).toList();
     final List<MonthlyPayrollSettlement> results = [];
@@ -1951,6 +2958,9 @@ class StationAppState extends ChangeNotifier {
     String? slipUrl,
     String? notes,
   }) async {
+    if (!currentUser.canActAsCashier) {
+      return null;
+    }
     final repo = SupabaseRepository.instance;
     final dep = await repo.recordBankDeposit(
       stationCode: _currentStationCode,
@@ -1981,6 +2991,7 @@ class StationAppState extends ChangeNotifier {
         message:
             '$bearerName handed over ${CurrencyFormatter.formatNaira(amount)} for deposit into $bankName. Awaiting Director alert match.',
         type: NotificationType.warning,
+        targetRole: UserRole.director,
         actionRouteName: '20 Bank Deposits',
       );
 
@@ -1998,6 +3009,9 @@ class StationAppState extends ChangeNotifier {
     if (index < 0) return false;
     final deposit = _deposits[index];
     if (deposit.isConfirmed) return true;
+    // A deposit that was flagged for a discrepancy must never be confirmed:
+    // the two-custody trail has to resolve the flag first.
+    if (deposit.status == 'discrepancy') return false;
     final ok = await SupabaseRepository.instance.confirmBankDeposit(
         depositId: depositId,
         directorId: _currentUser.id,
@@ -2033,6 +3047,8 @@ class StationAppState extends ChangeNotifier {
   /// Cash count calculations
   void updateCashCount(int denomination, int count) {
     if (_cashCounts.containsKey(denomination)) {
+      if (count < 0) throw ArgumentError('Note counts cannot be negative.');
+      _cashCountDirty = true;
       _cashCounts[denomination] = count;
       notifyListeners();
     }
@@ -2042,13 +3058,27 @@ class StationAppState extends ChangeNotifier {
   /// (§5.3). Returns 'saved' (written to Supabase), 'queued' (offline or
   /// write failed — handed to the Offline Engine) or 'failed'.
   Future<String> saveDailyCashAudit() async {
+    if (!currentUser.canActAsCashier) {
+      return 'failed';
+    }
     final repo = SupabaseRepository.instance;
+    final now = DateTime.now();
+    if (repo.isConnected) {
+      await refreshBranchCashOutflows();
+      if (!_otherCashOutflowsLoaded ||
+          _otherCashOutflowsDay != BusinessDay.key(now)) return 'failed';
+    }
     final payload = <String, dynamic>{
       'station_id': _currentStationCode,
+      // The audit is keyed by business date: keep the day it was counted even
+      // when the write is queued and lands later.
+      'business_date': BusinessDay.key(now),
       'cashier_id': _currentUser.id,
       'opening_cash': _openingCash,
-      'cash_receipts': totalVerifiedCashReceipts,
+      'cash_receipts': totalCashReceiptsForSafeReconciliation +
+          totalInterimDropsForSafeReconciliation,
       'cash_expenses': totalPhysicalCashExpenses,
+      'other_cash_outflows': otherCashOutflows,
       'handed_over_for_deposit': totalHandedOverDeposits,
       'expected_closing_cash': expectedClosingCash,
       'physical_total_counted': totalCountedCash,
@@ -2063,7 +3093,7 @@ class StationAppState extends ChangeNotifier {
     };
 
     if (!repo.isConnected) {
-      _syncService.enqueue(
+      await _syncService.enqueue(
         actionType: SyncActionType.dailyCashAudit,
         payload: payload,
       );
@@ -2071,10 +3101,19 @@ class StationAppState extends ChangeNotifier {
     }
 
     final ok = await repo.recordDailyCashAuditPayload(payload);
+    final businessDate = BusinessDay.key(now);
+    _cashCountHistory.removeWhere(
+      (r) => r['business_date']?.toString() == businessDate,
+    );
+    _cashCountHistory.insert(0, {
+      ...payload,
+      'recorded_at': now.toIso8601String(),
+    });
+    notifyListeners();
     if (ok) return 'saved';
 
     // Online write failed — keep the count safe in the queue for retry.
-    _syncService.enqueue(
+    await _syncService.enqueue(
       actionType: SyncActionType.dailyCashAudit,
       payload: payload,
     );
@@ -2089,16 +3128,34 @@ class StationAppState extends ChangeNotifier {
 
   double get totalVerifiedCashReceipts {
     return _submissions
-        .where((s) => s.status == 'Verified')
-        .fold(0.0, (sum, s) => sum + s.cashDeclared);
+        .where((s) =>
+            s.status == 'Verified' && _isCashDay(s.verifiedAt ?? s.submittedAt))
+        .fold(
+            0.0,
+            (sum, s) =>
+                sum +
+                s.cashDeclared -
+                _cashDrops
+                    .where((d) =>
+                        d.shiftId == s.shiftId &&
+                        d.isAcknowledged &&
+                        !_isCashDay(d.acknowledgedAt ?? d.createdAt))
+                    .fold(0.0, (total, d) => total + d.amount));
   }
+
+  double get totalCashReceiptsForSafeReconciliation =>
+      totalVerifiedCashReceipts +
+      _cashRepayments.values
+          .where((r) => _isCashDay(DateTime.parse(r['created_at'] as String)))
+          .fold(0.0, (total, r) => total + (r['amount'] as num).toDouble());
 
   double get totalPhysicalCashExpenses {
     return _expenses
         .where((e) =>
             (e.paymentSource == 'sales_cash' ||
                 e.paymentSource == 'Cash Drawer') &&
-            e.status != 'Rejected')
+            e.status != 'Rejected' &&
+            _isCashDay(e.recordedAt))
         .fold(0.0, (sum, e) => sum + e.amount);
   }
 
@@ -2115,7 +3172,9 @@ class StationAppState extends ChangeNotifier {
   }
 
   double get totalHandedOverDeposits {
-    return _deposits.fold(0.0, (sum, d) => sum + d.amount);
+    return _deposits
+        .where((d) => _isCashDay(d.handedOverAt))
+        .fold(0.0, (sum, d) => sum + d.amount);
   }
 
   double get totalAcknowledgedInterimDrops {
@@ -2126,23 +3185,73 @@ class StationAppState extends ChangeNotifier {
 
   /// Interim cash drops that have been acknowledged but whose shift is NOT yet verified
   double get totalUnverifiedInterimDrops {
+    // Drops are linked to a shift, not to a submission, so the exclusion has to
+    // be keyed on the submission's shift id. Using the submission id here never
+    // matched anything, which double counted every acknowledged drop.
     final verifiedShiftIds = _submissions
-        .where((s) => s.status == 'Verified')
-        .map((s) => s.id)
+        .where((s) =>
+            s.status == 'Verified' && _isCashDay(s.verifiedAt ?? s.submittedAt))
+        .map((s) => s.shiftId)
         .toSet();
     return _cashDrops
         .where((d) =>
             d.isAcknowledged &&
+            _isCashDay(d.acknowledgedAt ?? d.createdAt) &&
             (d.shiftId == null || !verifiedShiftIds.contains(d.shiftId)))
         .fold(0.0, (sum, d) => sum + d.amount);
   }
 
+  /// Canonical drop term of the physical safe-cash reconciliation.
+  ///
+  /// A verified shift declares its cash as `acknowledged drops + final
+  /// handover`, so those notes are already inside [totalVerifiedCashReceipts].
+  /// Adding them again would double count the same cash, which is why the
+  /// reconciliation only counts drops from shifts that are not verified yet.
+  ///
+  /// Every screen, print-out and export that renders the safe-cash equation
+  /// must use this value (never [totalAcknowledgedInterimDrops]) so the printed
+  /// equation always adds up to [expectedClosingCash].
+  double get totalInterimDropsForSafeReconciliation =>
+      totalUnverifiedInterimDrops;
+
+  double _otherCashOutflows = 0;
+  String? _otherCashOutflowsDay;
+  bool _otherCashOutflowsLoaded = false;
+  double get otherCashOutflows =>
+      _otherCashOutflowsDay == BusinessDay.key(DateTime.now())
+          ? _otherCashOutflows
+          : 0;
+
+  Future<void> refreshBranchCashOutflows() async {
+    final repo = SupabaseRepository.instance;
+    if (!repo.isConnected ||
+        !currentUser.isActive ||
+        currentUser.role == UserRole.attendant) return;
+    final actor = currentUser.id, station = currentStationId;
+    final day = BusinessDay.key(DateTime.now());
+    try {
+      final result = await repo.client.rpc('app_branch_cash_outflows', params: {
+        'p_station_id': station,
+        'p_business_date': day,
+      });
+      if (actor != currentUser.id || station != currentStationId) return;
+      _otherCashOutflows = (result as num).toDouble();
+      _otherCashOutflowsDay = day;
+      _otherCashOutflowsLoaded = true;
+      notifyListeners();
+    } catch (_) {
+      if (actor == currentUser.id && station == currentStationId)
+        _otherCashOutflowsLoaded = false;
+    }
+  }
+
   double get expectedClosingCash {
     return _openingCash +
-        totalVerifiedCashReceipts +
-        totalUnverifiedInterimDrops -
+        totalCashReceiptsForSafeReconciliation +
+        totalInterimDropsForSafeReconciliation -
         totalPhysicalCashExpenses -
-        totalHandedOverDeposits;
+        totalHandedOverDeposits -
+        otherCashOutflows;
   }
 
   double get cashDrawerVariance => totalCountedCash - expectedClosingCash;
@@ -2158,9 +3267,13 @@ class StationAppState extends ChangeNotifier {
     required double capacityLitres,
     required double initialStockLitres,
   }) async {
+    if (!_roleAllows({UserRole.director})) return 'failed';
     if (code.trim().isEmpty ||
         productCode.trim().isEmpty ||
+        !capacityLitres.isFinite ||
+        !initialStockLitres.isFinite ||
         capacityLitres <= 0 ||
+        initialStockLitres > capacityLitres ||
         initialStockLitres < 0) {
       return 'failed';
     }
@@ -2216,7 +3329,9 @@ class StationAppState extends ChangeNotifier {
     return 'queued';
   }
 
-  /// Add a pump nozzle from Station Setup
+  /// Add a pump nozzle from Station Setup.
+  /// 'created' = the server assigned the pump number, 'queued' = the record
+  /// waits in the offline outbox, 'failed' = the action is not permitted.
   Future<String> createNozzle({
     required String displayName,
     required String productCode,
@@ -2229,7 +3344,6 @@ class StationAppState extends ChangeNotifier {
     if (!currentUser.isActive ||
         currentUser.role != UserRole.director ||
         repo.authUserId == null ||
-        !repo.isConnected ||
         currentStationCode.isEmpty ||
         !latestMeterReading.isFinite ||
         latestMeterReading < 0) return 'failed';
@@ -2240,27 +3354,63 @@ class StationAppState extends ChangeNotifier {
       return 'failed';
     }
     final id = requestId ?? repo.generateUuid();
-    final row = await repo.createNozzle(
-        id: id,
-        displayName: name,
-        productCode: productCode,
-        tankCode: tankCode,
-        latestMeterReading: latestMeterReading,
-        stationCode: currentStationCode);
-    if (row == null || row['id'] != id || !_syncService.isCurrentOwner(owner))
+
+    if (repo.isConnected) {
+      final row = await repo.createNozzle(
+          id: id,
+          displayName: name,
+          productCode: productCode,
+          tankCode: tankCode,
+          latestMeterReading: latestMeterReading,
+          stationCode: currentStationCode);
+      if (!_syncService.isCurrentOwner(owner)) return 'failed';
+      if (row != null && row['id'] == id) {
+        final point = NozzleItem(
+            id: id,
+            displayName: row['display_name'] as String,
+            nozzleNumber: (row['nozzle_number'] as num).toInt(),
+            productName: productCode,
+            tankCode: tankCode,
+            openingReading: (row['latest_meter_reading'] as num).toDouble(),
+            pricePerLitre: productCode == 'PMS' ? _pmsPrice : _agoPrice);
+        _nozzles.removeWhere((n) => n.id == id);
+        _nozzles.add(point);
+        notifyListeners();
+        return 'created';
+      }
+      // The server refused the pump. Keep the record in the outbox instead of
+      // dropping it; the operator sees it on the sync bar if it keeps failing.
+    }
+
+    try {
+      await _syncService.enqueue(
+        actionType: SyncActionType.nozzleCreate,
+        payload: {
+          'id': id,
+          'display_name': name,
+          'product_code': productCode,
+          'tank_code': tankCode,
+          'latest_meter_reading': latestMeterReading,
+          'station_code': currentStationCode,
+        },
+      );
+    } catch (_) {
       return 'failed';
-    final point = NozzleItem(
-        id: id,
-        displayName: row['display_name'] as String,
-        nozzleNumber: (row['nozzle_number'] as num).toInt(),
-        productName: productCode,
-        tankCode: tankCode,
-        openingReading: (row['latest_meter_reading'] as num).toDouble(),
-        pricePerLitre: productCode == 'PMS' ? _pmsPrice : _agoPrice);
+    }
+
     _nozzles.removeWhere((n) => n.id == id);
-    _nozzles.add(point);
+    _nozzles.add(NozzleItem(
+      id: id,
+      displayName: name,
+      nozzleNumber: 0,
+      productName: productCode,
+      tankCode: tankCode,
+      openingReading: latestMeterReading,
+      pricePerLitre: productCode == 'PMS' ? _pmsPrice : _agoPrice,
+      isPendingSync: true,
+    ));
     notifyListeners();
-    return 'created';
+    return 'queued';
   }
 
   Future<bool> renamePump(String id, String name) async {
@@ -2282,6 +3432,8 @@ class StationAppState extends ChangeNotifier {
         openingReading: old.openingReading,
         closingReading: old.closingReading,
         pricePerLitre: old.pricePerLitre,
+        carriedLitres: old.carriedLitres,
+        carriedSalesValue: old.carriedSalesValue,
         isOpeningConfirmed: old.isOpeningConfirmed);
     notifyListeners();
     return true;
@@ -2296,10 +3448,14 @@ class StationAppState extends ChangeNotifier {
     required String companyName,
     required String contactPerson,
     required int paymentTermsDays,
+    double creditLimit = 0,
   }) async {
     if (!_currentUser.isActive || _currentUser.role != UserRole.director)
       return 'failed';
-    if (companyName.trim().isEmpty || paymentTermsDays < 0) return 'failed';
+    if (companyName.trim().isEmpty ||
+        paymentTermsDays <= 0 ||
+        !creditLimit.isFinite ||
+        creditLimit < 0) return 'failed';
 
     final repo = SupabaseRepository.instance;
     final id = repo.generateUuid();
@@ -2319,6 +3475,7 @@ class StationAppState extends ChangeNotifier {
         contactPerson: contactPerson,
         paymentTermsDays: paymentTermsDays,
         stationCode: _currentStationCode,
+        creditLimit: creditLimit,
       );
       if (ok) {
         _creditCustomers.add(customer);
@@ -2335,6 +3492,7 @@ class StationAppState extends ChangeNotifier {
           'company_name': companyName,
           'contact_person': contactPerson,
           'payment_terms_days': paymentTermsDays,
+          'credit_limit': creditLimit,
           'outstanding_balance': 0,
           'status': 'current',
           'station_code': _currentStationCode,
@@ -2355,6 +3513,7 @@ class StationAppState extends ChangeNotifier {
 
   /// Branch Manager & Director: Execute manifold changeover (§3.1, §7)
   Future<bool> executeTankChangeover({
+    required String requestId,
     required String productCode,
     required String fromTankCode,
     required String toTankCode,
@@ -2363,8 +3522,11 @@ class StationAppState extends ChangeNotifier {
     double? toTankDip,
     String? notes,
   }) async {
+    if (!_roleAllows({UserRole.manager, UserRole.director})) return false;
     final repo = SupabaseRepository.instance;
+    final owner = _syncService.captureOwner;
     final success = await repo.recordTankChangeover(
+      requestId: requestId,
       stationCode: _currentStationCode,
       productCode: productCode,
       fromTankCode: fromTankCode,
@@ -2376,28 +3538,19 @@ class StationAppState extends ChangeNotifier {
       switchedBy: _currentUser.id,
     );
 
-    if (!success) return false;
+    if (!success || !_syncService.isCurrentOwner(owner)) return false;
     // Update local equipment by permanent UUID, never by a parsed display name.
     for (final nozzleStr in switchReadings.keys) {
       if (nozzleStr.isNotEmpty) {
         final idx = _nozzles.indexWhere((n) => n.id == nozzleStr);
         if (idx != -1) {
-          _nozzles[idx] = NozzleItem(
-            id: _nozzles[idx].id,
-            displayName: _nozzles[idx].displayName,
-            nozzleNumber: _nozzles[idx].nozzleNumber,
-            productName: _nozzles[idx].productName,
-            tankCode: toTankCode,
-            openingReading:
-                switchReadings[nozzleStr] ?? _nozzles[idx].openingReading,
-            pricePerLitre: _nozzles[idx].pricePerLitre,
-            isOpeningConfirmed: true,
-          );
+          _nozzles[idx] = _nozzles[idx].withSupplyingTank(toTankCode);
         }
       }
     }
 
-    // Update active supply flag on twin tanks
+    _saveShiftWorkspace();
+    // Update the supplying tank without changing other connection groups.
     for (final t in _tanks) {
       if (t.code == fromTankCode) t.isActiveSupply = false;
       if (t.code == toTankCode) t.isActiveSupply = true;
@@ -2411,6 +3564,7 @@ class StationAppState extends ChangeNotifier {
       message:
           'Switched from $fromTankCode to $toTankCode for $productCode at $_currentStationName.',
       type: NotificationType.info,
+      targetRole: UserRole.manager,
       actionRouteName: '17 Manager Dashboard',
     );
 
@@ -2418,24 +3572,68 @@ class StationAppState extends ChangeNotifier {
     return success;
   }
 
+  Future<bool> releaseTankConnection(String product, String group) async {
+    if (!_roleAllows({UserRole.manager, UserRole.director})) return false;
+    final owner = _syncService.captureOwner;
+    final saved = await SupabaseRepository.instance.configureTankConnection({
+      'station_code': currentStationCode,
+      'product_code': product,
+      'group_name': group,
+      'release': true,
+    });
+    if (!saved || !_syncService.isCurrentOwner(owner)) return false;
+    await syncWithSupabase();
+    return _syncService.isCurrentOwner(owner);
+  }
+
+  Future<bool> configureTankConnection(
+      {required String product,
+      required String name,
+      required List<String> tankCodes,
+      required List<String> nozzleIds,
+      required String activeTank}) async {
+    if (!_roleAllows({UserRole.manager, UserRole.director})) return false;
+    final owner = _syncService.captureOwner;
+    final saved = await SupabaseRepository.instance.configureTankConnection({
+      'station_code': currentStationCode,
+      'product_code': product,
+      'group_name': name.trim(),
+      'tank_codes': tankCodes,
+      'nozzle_ids': nozzleIds,
+      'active_tank_code': activeTank,
+    });
+    if (!saved || !_syncService.isCurrentOwner(owner)) return false;
+    await syncWithSupabase();
+    return _syncService.isCurrentOwner(owner);
+  }
+
   /// Director / Admin: Update station interlock capability
   Future<bool> updateStationInterlockConfig(bool hasInterlockedTanks) async {
+    if (!_roleAllows({UserRole.director})) return false;
     final repo = SupabaseRepository.instance;
+    final owner = _syncService.captureOwner;
+    final saved = await repo.updateStationInterlockStatus(
+        _currentStationCode, hasInterlockedTanks);
+    if (!saved || !_syncService.isCurrentOwner(owner)) return false;
     _hasInterlockedTanks = hasInterlockedTanks;
     notifyListeners();
-    return await repo.updateStationInterlockStatus(
-        _currentStationCode, hasInterlockedTanks);
+    return true;
   }
 
   /// Director / Admin: Update tank interlock twin flag
   Future<bool> updateTankInterlockConfig(
       String tankCode, bool isInterlocked) async {
+    if (!_roleAllows({UserRole.director})) return false;
     final repo = SupabaseRepository.instance;
-    final tank =
-        _tanks.firstWhere((t) => t.code == tankCode, orElse: () => _tanks[0]);
+    final tank = _tanks.where((t) => t.code == tankCode).firstOrNull;
+    if (tank == null) return false;
+    final owner = _syncService.captureOwner;
+    final saved = await repo.updateTankInterlock(
+        _currentStationCode, tankCode, isInterlocked);
+    if (!saved || !_syncService.isCurrentOwner(owner)) return false;
     tank.isInterlocked = isInterlocked;
     notifyListeners();
-    return await repo.updateTankInterlock(tankCode, isInterlocked);
+    return true;
   }
 
   /// Director / Admin: Remap nozzle to supplying tank
@@ -2459,6 +3657,8 @@ class StationAppState extends ChangeNotifier {
         openingReading: old.openingReading,
         closingReading: old.closingReading,
         pricePerLitre: old.pricePerLitre,
+        carriedLitres: old.carriedLitres,
+        carriedSalesValue: old.carriedSalesValue,
         isOpeningConfirmed: old.isOpeningConfirmed);
     final activeCodes = _nozzles.map((n) => n.tankCode).toSet();
     for (final t in _tanks) {
@@ -2470,7 +3670,8 @@ class StationAppState extends ChangeNotifier {
 
   /// Switch the active station context (e.g., when Director navigates between stations)
   void switchStation(Station station, {bool refresh = true}) {
-    if (_isSyncingWithRemote || station.code == _currentStationCode) return;
+    if (station.code == _currentStationCode) return;
+    _saveShiftWorkspace();
     _currentStationId = station.id;
     _syncService.bindOwner(
         profileId: _currentUser.id,
@@ -2484,21 +3685,33 @@ class StationAppState extends ChangeNotifier {
     _submissions.clear();
     _expenses.clear();
     _deliveries.clear();
+    _tankDipHistory.clear();
+    _cashCountHistory.clear();
     _salaryAdjustments.clear();
     _payrollSettlements.clear();
+    _otherCashOutflows = 0;
+    _otherCashOutflowsDay = null;
+    _otherCashOutflowsLoaded = false;
     _deposits.clear();
     _cashDrops.clear();
+    _cashSubmissionsLoadError = null;
     _posTransactions.clear();
     _creditSalesRecords.clear();
     _shiftAdjustments.clear();
     _openingCash = 0;
+    _cashCountDirty = false;
+    _cashRepayments.clear();
     _cashCounts.updateAll((key, value) => 0);
     _currentShiftId = null;
     _shiftSessionRowCreated = false;
+    _sessionShiftType = null;
     resetShiftProgress();
     _currentStationCode = station.code;
     _currentStationName = station.name;
     _hasInterlockedTanks = station.hasInterlockedTanks;
+    // Prove the active branch to the database on every request.
+    SupabaseRepository.instance
+        .setRequestStation(code: station.code, id: station.id);
     notifyListeners();
     if (refresh) syncWithSupabase();
   }
@@ -2556,10 +3769,66 @@ class StationAppState extends ChangeNotifier {
     String? suretyPhone,
     String? suretyAddress,
     double baseSalary = 0.0,
+    bool cashierEnabled = false,
   }) async {
+    if (!_roleAllows({UserRole.manager, UserRole.director})) return null;
+    if (cashierEnabled &&
+        (currentUser.role != UserRole.director || role != UserRole.manager))
+      return null;
     final actualSalary =
         currentUser.role == UserRole.director ? baseSalary : 0.0;
     final repo = SupabaseRepository.instance;
+
+    // Offline: keep the onboarding in the outbox so the staff row is created
+    // on the server once connectivity returns. The PIN is hashed before it is
+    // queued, so no plaintext credential is written to the device.
+    if (!repo.isConnected) {
+      final id = repo.generateUuid();
+      final profile = UserProfile(
+        id: id,
+        displayName: displayName,
+        fullName: fullName,
+        role: role,
+        stationName: stationCode,
+        phone: phone,
+        address: address,
+        suretyName: suretyName,
+        suretyPhone: suretyPhone,
+        suretyAddress: suretyAddress,
+        baseSalary: actualSalary,
+        isActive: true,
+        isPendingSync: true,
+        cashierEnabled: cashierEnabled,
+      );
+      try {
+        await _syncService.enqueue(
+          actionType: SyncActionType.staffCreate,
+          payload: {
+            'id': id,
+            'full_name': fullName,
+            'display_name': displayName,
+            'role': role.name,
+            'pin_hash': SupabaseRepository.hashPin(pin),
+            'phone': phone,
+            'address': address,
+            'surety_name': suretyName,
+            'surety_phone': suretyPhone,
+            'surety_address': suretyAddress,
+            'base_salary': actualSalary,
+            'is_active': true,
+            'cashier_enabled': cashierEnabled,
+            'station_code': stationCode,
+          },
+        );
+      } catch (_) {
+        return null;
+      }
+      _staff.removeWhere((s) => s.id == id);
+      _staff.add(profile);
+      notifyListeners();
+      return profile;
+    }
+
     final newProfile = await repo.createStaffProfile(
       fullName: fullName,
       displayName: displayName,
@@ -2572,6 +3841,7 @@ class StationAppState extends ChangeNotifier {
       suretyPhone: suretyPhone,
       suretyAddress: suretyAddress,
       baseSalary: actualSalary,
+      cashierEnabled: cashierEnabled,
     );
 
     if (newProfile != null) {
@@ -2602,6 +3872,7 @@ class StationAppState extends ChangeNotifier {
           displayName: old.displayName,
           fullName: old.fullName,
           role: old.role,
+          cashierEnabled: old.cashierEnabled,
           stationName: old.stationName,
           stationId: old.stationId,
           phone: old.phone,
@@ -2623,6 +3894,7 @@ class StationAppState extends ChangeNotifier {
     required String profileId,
     required String newPin,
   }) async {
+    if (!_roleAllows({UserRole.director})) return false;
     final repo = SupabaseRepository.instance;
     return await repo.resetStaffPin(profileId: profileId, newPin: newPin);
   }
@@ -2632,6 +3904,7 @@ class StationAppState extends ChangeNotifier {
     required String profileId,
     required bool isActive,
   }) async {
+    if (!_roleAllows({UserRole.director})) return false;
     final repo = SupabaseRepository.instance;
     final ok =
         await repo.toggleStaffStatus(profileId: profileId, isActive: isActive);
@@ -2644,6 +3917,7 @@ class StationAppState extends ChangeNotifier {
           displayName: old.displayName,
           fullName: old.fullName,
           role: old.role,
+          cashierEnabled: old.cashierEnabled,
           stationName: old.stationName,
           stationId: old.stationId,
           phone: old.phone,
@@ -2669,14 +3943,16 @@ class StationAppState extends ChangeNotifier {
     required double amount,
     String? notes,
   }) async {
+    if (!_roleAllows({UserRole.attendant}) || !hasAssignedShift) return null;
     final repo = SupabaseRepository.instance;
     final drop = await repo.createInterimCashDrop(
       stationCode: _currentStationCode,
       attendantId: _currentUser.id,
-      attendantName: _currentUser.displayName,
+      attendantName: _currentUser.fullName,
       amount: amount,
       notes: notes,
       shiftId: currentShiftId,
+      pumpNames: _nozzles.map((p) => '${p.label} · ${p.productName}').toList(),
     );
 
     if (drop != null) {
@@ -2697,8 +3973,9 @@ class StationAppState extends ChangeNotifier {
       _notifService.postNotification(
         title: 'Incoming Interim Cash Drop',
         message:
-            '${_currentUser.displayName} submitted ₦${amount.toStringAsFixed(0)} cash drop for acknowledgement.',
+            '${_currentUser.displayName} submitted ${CurrencyFormatter.formatNaira(amount)} cash drop for acknowledgement.',
         type: NotificationType.warning,
+        targetRole: UserRole.cashier,
         actionRouteName: '16 Cashier Verification',
       );
 
@@ -2708,29 +3985,33 @@ class StationAppState extends ChangeNotifier {
   }
 
   /// Cashier acknowledges receipt of interim cash drop (§4.1, §4.4)
-  Future<bool> acknowledgeCashDrop(String dropId) async {
-    final repo = SupabaseRepository.instance;
-    final ok = await repo.acknowledgeInterimCashDrop(
-      dropId: dropId,
-      cashierId: _currentUser.id,
-    );
+  Future<bool> acknowledgeCashDrop(String dropId,
+      {double? countedAmount}) async {
+    if (countedAmount == null) return false;
+    final drop = _cashDrops.where((d) => d.id == dropId).firstOrNull;
+    return drop != null && await reviewCashSubmission(drop, countedAmount, '');
+  }
 
-    final idx = _cashDrops.indexWhere((d) => d.id == dropId);
-    if (idx != -1) {
-      _cashDrops[idx].status = 'acknowledged';
-      _cashDrops[idx].acknowledgedBy = _currentUser.displayName;
-      _cashDrops[idx].acknowledgedAt = DateTime.now();
+  Future<bool> reviewCashSubmission(
+      InterimCashDrop drop, double counted, String note) async {
+    if (!currentUser.canActAsCashier) return false;
+    final owner = _syncService.captureOwner;
+    final ok = await SupabaseRepository.instance
+        .reviewCashSubmission(drop, counted, note);
+    if (!_syncService.isCurrentOwner(owner)) return false;
+    await syncWithSupabase();
+    return ok;
+  }
 
-      _notifService.postNotification(
-        title: 'Cash Drop Acknowledged',
-        message:
-            'Cashier ${_currentUser.displayName} confirmed receipt of ₦${_cashDrops[idx].amount.toStringAsFixed(0)}.',
-        type: NotificationType.success,
-        actionRouteName: 'Attendant Home',
-      );
-
-      notifyListeners();
-    }
+  Future<bool> correctCashSubmission(
+      InterimCashDrop drop, double amount, String reason) async {
+    if (currentUser.role != UserRole.attendant ||
+        currentUser.id != drop.attendantId) return false;
+    final owner = _syncService.captureOwner;
+    final ok = await SupabaseRepository.instance
+        .correctCashSubmission(drop, amount, reason);
+    if (!_syncService.isCurrentOwner(owner)) return false;
+    await syncWithSupabase();
     return ok;
   }
 
@@ -2743,6 +4024,7 @@ class StationAppState extends ChangeNotifier {
     String? storagePath,
     String? customerVehicle,
   }) async {
+    if (!_roleAllows({UserRole.attendant}) || !hasAssignedShift) return null;
     final repo = SupabaseRepository.instance;
     final tx = await repo.recordShiftPosTransaction(
       stationCode: _currentStationCode,

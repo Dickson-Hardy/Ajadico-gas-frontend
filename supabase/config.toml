@@ -1,0 +1,5 @@
+project_id = "ajadico-local"
+
+[functions.tablet-login]
+# This endpoint validates PINs and issues JWTs; clients do not have a JWT yet.
+verify_jwt = false
