@@ -85,7 +85,7 @@ void main() {
           expect(tester.takeException(), isNull,
               reason: 'Entered dip at $width');
           expect(
-              find.text('Difference (measured − calculated):'), findsOneWidget);
+              find.text('Difference:'), findsOneWidget);
         }
         // Scroll the actual form to its final content; the actions stay outside
         // that scroll area, including when the mobile guidance is expanded.

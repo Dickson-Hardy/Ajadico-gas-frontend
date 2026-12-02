@@ -225,7 +225,7 @@ class _FuelDeliveryScreenState extends State<FuelDeliveryScreen>
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Confirm transit shortage'),
+        title: const Text('Confirm short-landing'),
         content: Container(
           padding: const EdgeInsets.all(AppSpacing.sm),
           decoration: BoxDecoration(
@@ -259,7 +259,7 @@ class _FuelDeliveryScreenState extends State<FuelDeliveryScreen>
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             style: TextButton.styleFrom(minimumSize: const Size(0, 48)),
-            child: const Text('Go Back'),
+            child: const Text('Go back'),
           ),
           ElevatedButton(
             onPressed: () {
@@ -271,7 +271,7 @@ class _FuelDeliveryScreenState extends State<FuelDeliveryScreen>
               foregroundColor: Colors.white,
               minimumSize: const Size(0, 48),
             ),
-            child: const Text('Record Shortage'),
+            child: const Text('Record short-landing'),
           ),
         ],
       ),
@@ -1072,7 +1072,7 @@ class _FuelDeliveryScreenState extends State<FuelDeliveryScreen>
                     StatusChip(
                       label: _discrepancy < 0
                           ? 'Shortage'
-                          : (_discrepancy > 0 ? 'Surplus' : 'Matched'),
+                          : (_discrepancy > 0 ? 'Excess' : 'Matched'),
                       type: _discrepancy < 0
                           ? ChipType.bad
                           : (_discrepancy > 0 ? ChipType.warn : ChipType.ok),
@@ -1115,7 +1115,7 @@ class _FuelDeliveryScreenState extends State<FuelDeliveryScreen>
                               _discrepancy < 0
                                   ? 'Discharge shortage recorded against depot waybill'
                                   : (_discrepancy > 0
-                                      ? 'Surplus volume logged'
+                                      ? 'Excess litres recorded'
                                       : 'Exact match with waybill'),
                               style: TextStyle(
                                 fontSize: 12,

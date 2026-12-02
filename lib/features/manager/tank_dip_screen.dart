@@ -18,6 +18,11 @@ class TankDipItem {
   final String product;
   final double capacity;
   final double calculatedStock;
+
+  /// Last saved dip on this tank and the calculated stock at that moment.
+  final double? previousDip;
+  final DateTime? previousDipAt;
+  final double? bookAtPreviousDip;
   double? physicalDip;
 
   TankDipItem({
@@ -25,13 +30,36 @@ class TankDipItem {
     required this.product,
     required this.capacity,
     required this.calculatedStock,
+    this.previousDip,
+    this.previousDipAt,
+    this.bookAtPreviousDip,
     this.physicalDip,
   });
 
+  bool get hasPreviousDip => previousDip != null && bookAtPreviousDip != null;
+
+  /// Sales, deliveries and returns recorded since the last dip (negative when
+  /// more fuel was sold than received).
+  double get movementSincePreviousDip =>
+      hasPreviousDip ? calculatedStock - bookAtPreviousDip! : 0;
+
+  /// What today's dip should read: last dip moved by the recorded movement.
+  /// Before the first dip on a tank, fall back to calculated stock.
+  double get expected =>
+      hasPreviousDip ? previousDip! + movementSincePreviousDip : calculatedStock;
+
   double get variance {
     if (physicalDip == null) return 0.0;
-    return physicalDip! - calculatedStock;
+    return physicalDip! - expected;
   }
+}
+
+/// Dip-check severity shared by the entry card and history.
+ChipType dipCheckChip(double difference) {
+  if (difference.abs() <= StationAppState.dipCheckToleranceLitres) {
+    return ChipType.ok;
+  }
+  return difference < 0 ? ChipType.bad : ChipType.warn;
 }
 
 class TankDipScreen extends StatefulWidget {
@@ -79,11 +107,16 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
 
   void _initTanks() {
     _tanks = state.tanks.map((t) {
+      final last = state.lastDipFor(t.code);
       return TankDipItem(
         code: t.code,
         product: t.product,
         capacity: t.capacity,
         calculatedStock: t.bookStock,
+        previousDip: (last?['physical_dip_litres'] as num?)?.toDouble(),
+        previousDipAt: DateTime.tryParse(last?['recorded_at']?.toString() ?? '')
+            ?.toLocal(),
+        bookAtPreviousDip: (last?['book_stock_litres'] as num?)?.toDouble(),
         physicalDip: null,
       );
     }).toList();
@@ -283,7 +316,7 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
                     eyebrow: 'STATION OPERATIONS',
                     title: 'Record tank dips',
                     description:
-                        'Measure each tank and compare the result with calculated stock. Leave tanks you have not measured blank.'),
+                        'Dip each tank and enter the litres from its calibration chart. The app compares it with the last dip and the sales recorded since. Leave tanks you did not dip blank.'),
                 _buildMeasurementVersusCorrectionCard(),
                 ..._tanks.map((tank) {
                   final v = tank.variance;
@@ -317,15 +350,8 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
                                       fontWeight: FontWeight.w600)),
                             ),
                           // Graphical Gauge showing dynamic live animation as manager types
-                          if (entered == null) ...[
-                            Text(
-                                'Previous recorded dip · ${CurrencyFormatter.formatLitres(previous?.physicalDip ?? tank.calculatedStock)}. Enter a fresh measurement below.',
-                                style: TextStyle(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant)),
-                            const SizedBox(height: AppSpacing.xs),
-                          ],
+                          _buildExpectation(tank),
+                          const SizedBox(height: AppSpacing.xs),
                           ForecourtTankGauge(
                             tankCode: tank.code,
                             productName: tank.product,
@@ -442,7 +468,7 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      Text('Difference',
+                                      Text('Dip check',
                                           style: TextStyle(
                                               fontSize: 13,
                                               color: Theme.of(context)
@@ -452,16 +478,12 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
                                       StatusChip(
                                         label: entered == null
                                             ? 'Not entered'
-                                            : (v == 0
-                                                ? 'Balanced'
-                                                : '${v >= 0 ? '+' : '−'}${CurrencyFormatter.formatLitres(v.abs())}'),
+                                            : (v.abs() < 0.5
+                                                ? 'Matches'
+                                                : '${v > 0 ? 'Excess +' : 'Short −'}${CurrencyFormatter.formatLitres(v.abs())}'),
                                         type: entered == null
                                             ? ChipType.draft
-                                            : (v.abs() > 150
-                                                ? ChipType.bad
-                                                : (v.abs() > 50
-                                                    ? ChipType.warn
-                                                    : ChipType.ok)),
+                                            : dipCheckChip(v),
                                       ),
                                     ],
                                   ),
@@ -567,7 +589,7 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Measured stock and calculated stock',
+                  'How the dip check works',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.bold,
@@ -576,7 +598,7 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'A dip records the fuel you measured. It does not change recorded sales or calculated stock. Any difference stays visible for review.',
+                  'Expected stock = your last dip − fuel sold since + fuel received since. Example: last dip 43,250 L, 250 L sold, so today should read 43,000 L. A dip of 42,950 L is short by 50 L and is flagged. Delivery dips are recorded separately on Receive delivery.',
                   style: TextStyle(
                       fontSize: 12,
                       color: scheme.onSurfaceVariant,
@@ -590,13 +612,42 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
     );
   }
 
+  Widget _buildExpectation(TankDipItem tank) {
+    final muted = TextStyle(
+        fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant);
+    if (!tank.hasPreviousDip) {
+      return Text(
+          "First dip on this tank. It becomes the starting point for the next dip check.",
+          style: muted);
+    }
+    final move = tank.movementSincePreviousDip;
+    final when = tank.previousDipAt == null
+        ? ''
+        : ' (${formatDateAndTime(tank.previousDipAt!)})';
+    return Column(
+      key: ValueKey('dip-expectation-${tank.code}'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Last dip: ${CurrencyFormatter.formatLitres(tank.previousDip!)}$when',
+            style: muted),
+        Text(
+            move <= 0
+                ? 'Sold since (net): ${CurrencyFormatter.formatLitres(-move)}'
+                : 'Received since (net): ${CurrencyFormatter.formatLitres(move)}',
+            style: muted),
+        Text('Expected now: ${CurrencyFormatter.formatLitres(tank.expected)}',
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+      ],
+    );
+  }
+
   Widget _buildVarianceBreakdown(TankDipItem tank, double? entered, double v) {
     if (entered == null) return const SizedBox.shrink();
     final absV = v.abs();
     final dark = Theme.of(context).brightness == Brightness.dark;
     final scheme = Theme.of(context).colorScheme;
-    final isNormal = absV <= 50;
-    final isModerate = absV > 50 && absV <= 150;
+    final isNormal = absV <= StationAppState.dipCheckToleranceLitres;
+    final isModerate = !isNormal && v > 0;
 
     final Color statusColor = dark
         ? (isNormal
@@ -605,11 +656,13 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
         : (isNormal
             ? AppColors.ok
             : (isModerate ? AppColors.warn : AppColors.bad));
+    final tolerance =
+        StationAppState.dipCheckToleranceLitres.toStringAsFixed(0);
     final String severityLabel = isNormal
-        ? 'Normal Operating Tolerance (±50L)'
-        : (isModerate
-            ? 'Difference needs review'
-            : 'Large difference: review required');
+        ? 'Within $tolerance L of the expected stock'
+        : (v < 0
+            ? 'Short by ${CurrencyFormatter.formatLitres(absV)}: this will be flagged'
+            : 'Excess of ${CurrencyFormatter.formatLitres(absV)}: this will be flagged');
 
     return Container(
       margin: const EdgeInsets.only(top: 12),
@@ -650,11 +703,11 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
             spacing: 16,
             runSpacing: 4,
             children: [
-              Text('Calculated stock:',
+              Text(tank.hasPreviousDip ? 'Expected now:' : 'Calculated stock:',
                   style:
                       TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
               Text(
-                CurrencyFormatter.formatLitres(tank.calculatedStock),
+                CurrencyFormatter.formatLitres(tank.expected),
                 style:
                     const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
               ),
@@ -666,7 +719,7 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
             spacing: 16,
             runSpacing: 4,
             children: [
-              Text('Measured stock:',
+              Text('Your dip:',
                   style:
                       TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
               Text(
@@ -682,7 +735,7 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
             spacing: 16,
             runSpacing: 4,
             children: [
-              Text('Difference (measured − calculated):',
+              Text('Difference:',
                   style:
                       TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
               Text(
@@ -726,13 +779,13 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
             ),
             const SizedBox(height: 6),
             Text(
-              'Recent physical dip measurements recorded across station tanks.',
+              'Each dip is compared with the dip before it and the fuel recorded since.',
               style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 12),
             if (history.isEmpty)
               Text(
-                'No previous tank dip measurements recorded yet.',
+                'No tank dips recorded yet.',
                 style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
               )
             else
@@ -746,9 +799,12 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
                       (row['physical_dip_litres'] as num?)?.toDouble() ?? 0;
                   final book =
                       (row['book_stock_litres'] as num?)?.toDouble() ?? 0;
-                  final diff =
+                  final expected =
+                      (row['expected_litres'] as num?)?.toDouble();
+                  final diff = (row['dip_to_dip_difference_litres'] as num?)
+                          ?.toDouble() ??
                       (row['variance_litres'] as num?)?.toDouble() ??
-                          (measured - book);
+                      (measured - book);
                   final recorded = DateTime.tryParse(
                     row['recorded_at']?.toString() ?? '',
                   );
@@ -770,7 +826,7 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  'Measured ${CurrencyFormatter.formatLitres(measured)} vs Book ${CurrencyFormatter.formatLitres(book)}${recorded != null ? ' · ${formatDateAndTime(recorded)}' : ''}',
+                                  'Dip ${CurrencyFormatter.formatLitres(measured)} · ${expected != null ? 'expected ${CurrencyFormatter.formatLitres(expected)}' : 'first dip, book ${CurrencyFormatter.formatLitres(book)}'}${recorded != null ? ' · ${formatDateAndTime(recorded.toLocal())}' : ''}',
                                   style: TextStyle(
                                     fontSize: 12,
                                     color: scheme.onSurfaceVariant,
@@ -783,11 +839,7 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
                           StatusChip(
                             label:
                                 '${diff >= 0 ? '+' : '−'}${CurrencyFormatter.formatLitres(diff.abs())}',
-                            type: diff.abs() > 150
-                                ? ChipType.bad
-                                : (diff.abs() > 50
-                                    ? ChipType.warn
-                                    : ChipType.ok),
+                            type: dipCheckChip(diff),
                           ),
                           const SizedBox(width: 4),
                           Icon(Icons.chevron_right,
@@ -809,8 +861,11 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
     final prod = row['product']?.toString() ?? '';
     final measured = (row['physical_dip_litres'] as num?)?.toDouble() ?? 0;
     final book = (row['book_stock_litres'] as num?)?.toDouble() ?? 0;
-    final diff =
-        (row['variance_litres'] as num?)?.toDouble() ?? (measured - book);
+    final previousDip = (row['previous_dip_litres'] as num?)?.toDouble();
+    final expected = (row['expected_litres'] as num?)?.toDouble();
+    final diff = (row['dip_to_dip_difference_litres'] as num?)?.toDouble() ??
+        (row['variance_litres'] as num?)?.toDouble() ??
+        (measured - book);
     final stickCm = (row['dip_stick_cm'] as num?)?.toDouble();
     final recorded = DateTime.tryParse(row['recorded_at']?.toString() ?? '');
     final notes = row['notes']?.toString();
@@ -828,12 +883,18 @@ class _TankDipScreenState extends State<TankDipScreen> with UnsavedWorkAware {
                 _dipDetailRow('Recorded', formatDateAndTime(recorded)),
               if (stickCm != null)
                 _dipDetailRow('Dip stick', '${stickCm.toStringAsFixed(1)} cm'),
+              if (previousDip != null)
+                _dipDetailRow(
+                    'Previous dip', CurrencyFormatter.formatLitres(previousDip)),
+              if (expected != null)
+                _dipDetailRow(
+                    'Expected', CurrencyFormatter.formatLitres(expected)),
+              _dipDetailRow('Dip', CurrencyFormatter.formatLitres(measured)),
+              if (expected == null)
+                _dipDetailRow(
+                    'Calculated stock', CurrencyFormatter.formatLitres(book)),
               _dipDetailRow(
-                  'Measured stock', CurrencyFormatter.formatLitres(measured)),
-              _dipDetailRow(
-                  'Calculated book', CurrencyFormatter.formatLitres(book)),
-              _dipDetailRow(
-                'Variance',
+                'Difference',
                 '${diff >= 0 ? '+' : '−'}${CurrencyFormatter.formatLitres(diff.abs())}',
               ),
               if (notes != null && notes.trim().isNotEmpty) ...[

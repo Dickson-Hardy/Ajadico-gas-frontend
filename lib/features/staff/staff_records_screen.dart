@@ -161,7 +161,7 @@ class _StaffRecordsScreenState extends State<StaffRecordsScreen> {
                     ]),
                     const SizedBox(height: 16),
                     if (section == 'sales') ...[
-                      Text('Cash submissions',
+                      Text('Cash drops',
                           style: Theme.of(context).textTheme.titleLarge),
                       for (final entry
                           in (data!['cash_submissions'] as List? ?? []))

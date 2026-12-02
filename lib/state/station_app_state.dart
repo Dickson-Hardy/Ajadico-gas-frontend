@@ -920,6 +920,14 @@ class StationAppState extends ChangeNotifier {
   }
 
   @visibleForTesting
+  void setTankDipHistoryForTesting(List<Map<String, dynamic>> rows) {
+    _tankDipHistory
+      ..clear()
+      ..addAll(rows);
+    notifyListeners();
+  }
+
+  @visibleForTesting
   void clearSubmissionsForTesting() {
     _submissions.clear();
     notifyListeners();
@@ -2229,6 +2237,10 @@ class StationAppState extends ChangeNotifier {
     if (customer == null) {
       throw StateError('That credit account is no longer available.');
     }
+    if (customer.requiresRequisitionSlip && evidencePhotos.isEmpty) {
+      throw StateError(
+          'This customer needs a photo of the signed requisition slip.');
+    }
     final nozzle =
         _nozzles.where((n) => n.nozzleNumber == nozzleNumber).firstOrNull;
     if (nozzle == null) {
@@ -2242,12 +2254,8 @@ class StationAppState extends ChangeNotifier {
 
     // Update customer's outstanding balance
     final idx = _creditCustomers.indexWhere((c) => c.id == customerId);
-    _creditCustomers[idx] = CreditCustomer(
-      id: customer.id,
-      name: customer.name,
+    _creditCustomers[idx] = customer.copyWith(
       outstanding: customer.outstanding + saleValue,
-      lastRepayment: customer.lastRepayment,
-      dueDate: customer.dueDate,
       status: CustomerCreditStatus.current,
     );
 
@@ -2315,14 +2323,10 @@ class StationAppState extends ChangeNotifier {
     }
     if (idx != -1) {
       final c = _creditCustomers[idx];
-      _creditCustomers[idx] = CreditCustomer(
-        id: c.id,
-        name: c.name,
+      _creditCustomers[idx] = c.copyWith(
         outstanding:
             (c.outstanding - amount).clamp(0, double.infinity).toDouble(),
         lastRepayment: _formatRepaymentDate(DateTime.now()),
-        dueDate: c.dueDate,
-        status: c.status,
       );
     }
 
@@ -2632,6 +2636,37 @@ class StationAppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// A dip-to-dip difference larger than this (either way) is flagged.
+  static const double dipCheckToleranceLitres = 20;
+
+  /// Latest saved dip for a tank. History is kept newest first.
+  Map<String, dynamic>? lastDipFor(String tankCode) => _tankDipHistory
+      .where((r) =>
+          r['tank_code'] == tankCode &&
+          r['physical_dip_litres'] is num &&
+          r['book_stock_litres'] is num)
+      .firstOrNull;
+
+  /// Stock the next dip should show: the previous dip, moved by everything
+  /// recorded since (closing readings, deliveries, returns). Null before the
+  /// first dip on a tank. The server makes the same calculation when saving.
+  double? expectedDipLitres(String tankCode, double currentBookStock) {
+    final last = lastDipFor(tankCode);
+    if (last == null) return null;
+    return (last['physical_dip_litres'] as num).toDouble() +
+        (currentBookStock - (last['book_stock_litres'] as num).toDouble());
+  }
+
+  /// Difference recorded by the latest dip check on a tank, if any.
+  double? latestDipCheckDifference(String tankCode) =>
+      (lastDipFor(tankCode)?['dip_to_dip_difference_litres'] as num?)
+          ?.toDouble();
+
+  /// True when the latest dip on this tank was outside the dip-check tolerance.
+  bool dipCheckFlagged(LiveTankStock tank) =>
+      (latestDipCheckDifference(tank.code)?.abs() ?? 0) >
+      dipCheckToleranceLitres;
+
   /// Record Tank Dip Audit (§3.2, §3.3)
   Future<void> recordTankDipAudit({
     required String tankCode,
@@ -2653,6 +2688,10 @@ class StationAppState extends ChangeNotifier {
     }
     final owner = _syncService.captureOwner;
     final measuredAt = DateTime.now();
+    final previous = lastDipFor(tankCode);
+    final expected = expectedDipLitres(tankCode, tank.bookStock);
+    final dipDifference =
+        expected == null ? null : physicalDipLitres - expected;
     await _syncService.enqueue(
       actionType: SyncActionType.tankDipAudit,
       payload: {
@@ -2677,15 +2716,27 @@ class StationAppState extends ChangeNotifier {
       'dip_stick_cm': dipStickCm,
       'book_stock_litres': tank.bookStock,
       'variance_litres': physicalDipLitres - tank.bookStock,
+      if (previous != null) ...{
+        'previous_dip_litres': previous['physical_dip_litres'],
+        'previous_dip_at': previous['recorded_at'],
+        'expected_litres': expected,
+        'dip_to_dip_difference_litres': dipDifference,
+      },
       'recorded_at': measuredAt.toIso8601String(),
     });
 
-    if (physicalDipLitres < tank.bookStock - 50) {
+    if (dipDifference != null &&
+        dipDifference.abs() > dipCheckToleranceLitres) {
+      final short = dipDifference < 0;
       _notifService.postNotification(
-        title: 'Tank Stock Deficit Warning',
+        title: short
+            ? 'Dip check: $tankCode is short'
+            : 'Dip check: $tankCode has excess',
         message:
-            'Tank $tankCode physical dip has deficit of ${(physicalDipLitres - tank.bookStock).toStringAsFixed(1)}L vs book stock.',
-        type: NotificationType.warning,
+            '$tankCode (${tank.product}) measured ${physicalDipLitres.toStringAsFixed(0)} L. '
+            'Expected ${expected!.toStringAsFixed(0)} L from the last dip and recorded sales: '
+            '${short ? 'short' : 'excess'} by ${dipDifference.abs().toStringAsFixed(0)} L.',
+        type: short ? NotificationType.critical : NotificationType.warning,
         targetRole: UserRole.manager,
         actionRouteName: '12 Tank Dip Audit',
       );
@@ -2719,7 +2770,14 @@ class StationAppState extends ChangeNotifier {
     required String reason,
     required Map<int, double> meterSnapshots,
   }) {
-    _requireRole({UserRole.director}, 'Authorising a retail price change');
+    _requireRole(
+        {UserRole.manager, UserRole.director}, 'Changing a pump price');
+    // Managers change prices only at their own station; the server enforces
+    // the same boundary and records who made the change.
+    if (currentUser.role == UserRole.manager &&
+        currentUser.stationId != _currentStationId) {
+      throw StateError('Managers can only change prices at their own station.');
+    }
     if (!newPrice.isFinite ||
         newPrice <= 0 ||
         !{'PMS', 'AGO'}.contains(product)) {
@@ -2763,11 +2821,11 @@ class StationAppState extends ChangeNotifier {
 
     // High-priority broadcast to all staff
     _notifService.postNotification(
-      title: 'PRICE CHANGE DIRECTIVE',
+      title: 'Pump price changed',
       message:
-          '$product retail price set to ${CurrencyFormatter.formatNaira(newPrice)}/L at $_currentStationName.',
+          '$product pump price is now ${CurrencyFormatter.formatNaira(newPrice)}/L at $_currentStationName (by ${currentUser.displayName}).',
       type: NotificationType.critical,
-      actionRouteName: '18 Retail Fuel Prices',
+      actionRouteName: '18 Fuel prices',
     );
 
     notifyListeners();
@@ -3444,11 +3502,31 @@ class StationAppState extends ChangeNotifier {
       'Pump$number';
 
   /// Onboard a credit customer from Station Setup
+  /// A director decides per customer whether each credit sale needs a photo of
+  /// the signed requisition slip. Needs a live connection: the server checks
+  /// the director role and enforces the rule on every credit sale.
+  Future<bool> setRequisitionSlipRequirement(
+      String customerId, bool required) async {
+    if (!_currentUser.isActive || _currentUser.role != UserRole.director) {
+      return false;
+    }
+    final idx = _creditCustomers.indexWhere((c) => c.id == customerId);
+    if (idx < 0) return false;
+    final ok = await SupabaseRepository.instance
+        .setRequisitionSlipRequirement(customerId, required);
+    if (!ok) return false;
+    _creditCustomers[idx] =
+        _creditCustomers[idx].copyWith(requiresRequisitionSlip: required);
+    notifyListeners();
+    return true;
+  }
+
   Future<String> createCreditCustomer({
     required String companyName,
     required String contactPerson,
     required int paymentTermsDays,
     double creditLimit = 0,
+    bool requiresRequisitionSlip = true,
   }) async {
     if (!_currentUser.isActive || _currentUser.role != UserRole.director)
       return 'failed';
@@ -3466,6 +3544,7 @@ class StationAppState extends ChangeNotifier {
       lastRepayment: 'No repayment yet',
       dueDate: '$paymentTermsDays days',
       status: CustomerCreditStatus.current,
+      requiresRequisitionSlip: requiresRequisitionSlip,
     );
 
     if (repo.isConnected) {
@@ -3476,6 +3555,7 @@ class StationAppState extends ChangeNotifier {
         paymentTermsDays: paymentTermsDays,
         stationCode: _currentStationCode,
         creditLimit: creditLimit,
+        requiresRequisitionSlip: requiresRequisitionSlip,
       );
       if (ok) {
         _creditCustomers.add(customer);
@@ -3495,6 +3575,7 @@ class StationAppState extends ChangeNotifier {
           'credit_limit': creditLimit,
           'outstanding_balance': 0,
           'status': 'current',
+          'requires_requisition_slip': requiresRequisitionSlip,
           'station_code': _currentStationCode,
         },
       );

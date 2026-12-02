@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ajadico_gas/core/offline/offline_sync_service.dart';
+import 'package:ajadico_gas/core/offline/sync_queue_item.dart';
 import 'package:ajadico_gas/models/station.dart';
 import 'package:ajadico_gas/models/user_profile.dart';
 import 'package:ajadico_gas/state/station_app_state.dart';
@@ -52,8 +53,48 @@ void main() {
             newPrice: 720,
             reason: 'director directive',
             meterSnapshots: const {}),
-        restrictedTo('director'));
+        restrictedTo('manager, director'));
     expect(OfflineSyncService.instance.queue.length, queued);
+  });
+
+  test('a manager changes prices only at their own station', () {
+    final state = StationAppState.instance;
+    state.switchStation(
+        const Station(id: 'station-guard-own', code: 'LAG-31', name: 'Lagos'),
+        refresh: false);
+    UserProfile manager(String station) => UserProfile(
+        id: 'mgr-price',
+        displayName: 'Manager',
+        fullName: 'Manager',
+        role: UserRole.manager,
+        stationId: station,
+        stationName: 'Lagos');
+
+    state.setCurrentUser(manager('station-guard-other'));
+    final queued = OfflineSyncService.instance.queue.length;
+    expect(
+        () => state.authorizePriceChange(
+            product: 'PMS',
+            newPrice: 950,
+            reason: 'Depot price change',
+            meterSnapshots: const {}),
+        throwsA(isA<StateError>().having(
+            (e) => e.message, 'message', contains('own station'))));
+    expect(OfflineSyncService.instance.queue.length, queued);
+
+    state.setCurrentUser(manager('station-guard-own'));
+    state.authorizePriceChange(
+        product: 'PMS',
+        newPrice: 950,
+        reason: 'Depot price change',
+        meterSnapshots: const {});
+    expect(state.pmsPrice, 950);
+    expect(
+        OfflineSyncService.instance.queue
+            .skip(queued)
+            .where((i) => i.actionType == SyncActionType.priceChange)
+            .length,
+        1);
   });
 
   test('only a director can approve or waive a salary deduction', () {

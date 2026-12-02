@@ -459,7 +459,7 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      expect(find.text('Deposit approvals'), findsOneWidget);
+      expect(find.text('Lodgement approvals'), findsOneWidget);
       expect(find.text('Access Bank'), findsOneWidget);
       expect(find.text('ACC-990011'), findsOneWidget);
 
@@ -629,8 +629,8 @@ void main() {
         expect(find.byType(StaffManagementScreen), findsOneWidget);
       }
 
-      // Test Sidebar navigation to "Deposit approvals"
-      final depositsNav = find.text('Deposit approvals');
+      // Test Sidebar navigation to "Lodgement approvals"
+      final depositsNav = find.text('Lodgement approvals');
       if (depositsNav.evaluate().isNotEmpty) {
         await tester.tap(depositsNav);
         await tester.pumpAndSettle();

@@ -124,7 +124,7 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
           ? 'Attach evidence of the return or internal fuel use'
           : null;
       _reasonError = _reasonController.text.trim().isEmpty
-          ? 'Enter the purpose and authorization reference; include the plate for vehicle fuel.'
+          ? 'Enter the purpose and who approved it. For vehicle fuel, add the plate number.'
           : null;
     });
     return _litresError == null && _photoError == null && _reasonError == null;
@@ -289,7 +289,7 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Fuel Return / Non-Sale',
+            const Text('Pump test & company use',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             Text(
               '${state.currentUser.displayName} · Pump tests & company fuel use',
@@ -351,7 +351,7 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
                       else ...[
                         // Path selection options (TASK-008)
                         Text(
-                          'Select Non-Sale Category',
+                          'What was the fuel used for?',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.bold,
@@ -524,7 +524,7 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
                                   },
                                 ),
                                 const SizedBox(height: AppSpacing.md),
-                                Text('Litres Dispensed *',
+                                Text('Litres *',
                                     style: TextStyle(
                                         fontSize: 14,
                                         color: colors.onSurface,
@@ -554,7 +554,7 @@ class _FuelReturnScreenState extends State<FuelReturnScreen>
                                 Text(
                                   _selectedType == NonSaleType.companyVehicle
                                       ? 'Vehicle Plate & Authorization Reason *'
-                                      : 'Authorized Purpose & Reference *',
+                                      : 'Purpose and who approved it *',
                                   style: TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.w600,

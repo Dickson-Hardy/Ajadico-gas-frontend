@@ -116,7 +116,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
       context,
       title: 'Discard price change?',
       message:
-          'This screen has unsaved price authorization input. Leaving now discards it.',
+          'This price change has not been saved. Leaving now discards it.',
     );
     if (discard) widget.onBack();
   }
@@ -135,7 +135,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
           backgroundColor: AppColors.bad,
           behavior: SnackBarBehavior.floating,
           content: Text(
-              'Enter a custom authorization directive before applying the price change.'),
+              'Enter the reason for this price change, for example the director’s instruction.'),
         ),
       );
       return;
@@ -182,7 +182,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
             ),
             const SizedBox(height: AppSpacing.sm),
             Text(
-              'Directive: $reason',
+              'Reason: $reason',
               style:
                   TextStyle(fontSize: 12, color: dialogScheme.onSurfaceVariant),
             ),
@@ -206,7 +206,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
                   const SizedBox(width: AppSpacing.xs),
                   Expanded(
                     child: Text(
-                      'Dual-custody audit trail: Applied under Director authority (${state.currentUser.fullName}). All previous sales lock at the old tariff; new tariff takes effect immediately with recorded meter cutoffs.',
+                      'Changed by ${state.currentUser.fullName}. Litres sold before these meter readings stay at the old price; the new price starts as soon as you save.',
                       style: TextStyle(
                           fontSize: 11, color: dialogScheme.onSurfaceVariant),
                     ),
@@ -228,7 +228,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
               minimumSize: const Size(48, 48),
             ),
             child:
-                const Text('Apply New Price', style: TextStyle(fontSize: 13)),
+                const Text('Apply new price', style: TextStyle(fontSize: 13)),
           ),
         ],
       ),
@@ -249,7 +249,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
           (n.closingReading != null && dial < n.closingReading!)) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content:
-                Text('Enter a valid, non-decreasing cutoff for ${n.label}.')));
+                Text('Enter a meter reading for ${n.label} that is not lower than its current reading.')));
         return;
       }
       snapshots[n.nozzleNumber] = dial;
@@ -296,7 +296,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
         backgroundColor: AppColors.ok,
         behavior: SnackBarBehavior.floating,
         content: Text(
-          '$_selectedProduct price changed to ${CurrencyFormatter.formatNaira(newPrice)}/L! Transition meter dials captured across all pumps.',
+          '$_selectedProduct price changed to ${CurrencyFormatter.formatNaira(newPrice)}/L. Meter readings at the change were saved for every pump.',
         ),
       ),
     );
@@ -306,7 +306,8 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
 
   @override
   Widget build(BuildContext context) {
-    if (state.currentUser.role != UserRole.director) {
+    if (state.currentUser.role != UserRole.director &&
+        state.currentUser.role != UserRole.manager) {
       return _buildRestrictedAccess();
     }
 
@@ -353,7 +354,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
                     eyebrow: 'STATION OPERATIONS',
                     title: 'Update fuel prices',
                     description:
-                        'Enter the new price and the meter reading where it starts for each affected nozzle.'),
+                        'Enter the new price and the meter reading on each pump at the moment of the change.'),
 
                 // Scope and Audit Bar
                 Container(
@@ -395,7 +396,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text(
-                              'Only authorised staff can change prices',
+                              'Station manager or director only',
                               style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
@@ -487,7 +488,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text('New Retail Price (₦/L) *',
+                                  Text('New pump price (₦/L) *',
                                       style: TextStyle(
                                           fontSize: 13,
                                           color: scheme.onSurface,
@@ -521,14 +522,14 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
                         TextField(
                           controller: _authorizedReasonController,
                           decoration: const InputDecoration(
-                            hintText: 'Reason and authorisation reference',
+                            hintText: 'e.g. Depot price increase, director’s instruction',
                           ),
                           maxLines: 2,
                         ),
                         const SizedBox(height: 6),
                         Text(
                           reasonReady
-                              ? 'This reason will be saved with the price instruction.'
+                              ? 'This reason is saved with the price change.'
                               : 'Enter the reason for this price change.',
                           style: TextStyle(
                             fontSize: 12,
@@ -560,7 +561,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Enter current physical meter reading on each $_selectedProduct pump at the moment of price change:',
+                          'Read each $_selectedProduct pump meter now and enter the reading:',
                           style: TextStyle(
                               fontSize: 13, color: scheme.onSurfaceVariant),
                         ),
@@ -659,7 +660,7 @@ class _PriceChangeScreenState extends State<PriceChangeScreen>
     return RestrictedAccessView(
       title: 'Fuel prices',
       message:
-          'Central retail price governance is limited to the Director role.',
+          'Only the station manager or a director can change pump prices.',
       onBack: widget.onBack,
     );
   }

@@ -163,9 +163,9 @@ void main() {
     await tester.ensureVisible(find.text('Apply price'));
     await tester.tap(find.text('Apply price'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Apply New Price'));
+    await tester.tap(find.text('Apply new price'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Enter a valid, non-decreasing cutoff'),
+    expect(find.textContaining('that is not lower than its current reading'),
         findsOneWidget);
     expect(state.pmsPrice, previous);
     expect(state.nozzles.single.openingReading, 100);

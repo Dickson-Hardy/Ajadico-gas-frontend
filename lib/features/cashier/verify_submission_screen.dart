@@ -428,7 +428,7 @@ class _VerifySubmissionScreenState extends State<VerifySubmissionScreen>
                 StatusChip(
                   label: isBalanced
                       ? 'Balanced'
-                      : (isShortage ? 'Shortfall' : 'Surplus'),
+                      : (isShortage ? 'Shortage' : 'Excess'),
                   type: isBalanced
                       ? ChipType.ok
                       : (isShortage ? ChipType.bad : ChipType.warn),
@@ -458,10 +458,10 @@ class _VerifySubmissionScreenState extends State<VerifySubmissionScreen>
                   'Difference',
                   CurrencyFormatter.formatVariance(variance),
                   isBalanced
-                      ? 'Zero variance'
+                      ? 'No difference'
                       : (isShortage
-                          ? 'Shortfall recorded'
-                          : 'Surplus recorded'),
+                          ? 'Shortage recorded'
+                          : 'Excess recorded'),
                   isBalanced
                       ? semanticOk(context)
                       : (isShortage
@@ -640,7 +640,7 @@ class _VerifySubmissionScreenState extends State<VerifySubmissionScreen>
               ),
               PopupMenuItem(
                 value: SubmissionSort.largestVariance,
-                child: Text('Largest Variance'),
+                child: Text('Largest difference'),
               ),
             ],
           ),
@@ -876,7 +876,7 @@ class _VerifySubmissionScreenState extends State<VerifySubmissionScreen>
       ),
       actions: [
         IconButton(
-            tooltip: 'Refresh cash submissions',
+            tooltip: 'Refresh cash drops',
             onPressed:
                 state.isSyncingWithRemote ? null : state.syncWithSupabase,
             icon: const Icon(Icons.refresh)),
@@ -930,7 +930,7 @@ class _VerifySubmissionScreenState extends State<VerifySubmissionScreen>
                 onPressed:
                     state.isSyncingWithRemote ? null : state.syncWithSupabase,
                 icon: const Icon(Icons.refresh, size: 18),
-                label: const Text('Refresh cash submissions'),
+                label: const Text('Refresh cash drops'),
               ),
               if (widget.onOpenExpenseEntry != null)
                 OutlinedButton.icon(
@@ -954,7 +954,7 @@ class _VerifySubmissionScreenState extends State<VerifySubmissionScreen>
               onPressed:
                   state.isSyncingWithRemote ? null : state.syncWithSupabase,
               icon: const Icon(Icons.refresh),
-              label: const Text('Retry cash submissions')),
+              label: const Text('Retry cash drops')),
         ]),
       ));
 
@@ -1001,7 +1001,7 @@ class _VerifySubmissionScreenState extends State<VerifySubmissionScreen>
                   // Pending Cash Drops Banner
 
                   if (state.shiftAdjustments.isNotEmpty) ...[
-                    Text('Pump expenses & non-sale fuel',
+                    Text('Shift expenses, pump test & company use',
                         style: Theme.of(context).textTheme.titleLarge),
                     const SizedBox(height: AppSpacing.sm),
                     ShiftAdjustmentLedger(
@@ -1798,8 +1798,8 @@ class _VerifySubmissionScreenState extends State<VerifySubmissionScreen>
                             Flexible(
                               child: Text(
                                 _showItemizedDrops
-                                    ? 'Hide itemized drop log'
-                                    : 'View itemized drop log',
+                                    ? 'Hide cash drops'
+                                    : 'Show cash drops',
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                     fontSize: 12,

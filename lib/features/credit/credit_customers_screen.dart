@@ -85,13 +85,14 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
     final limitController = TextEditingController();
     String error = '';
     bool isSubmitting = false;
+    bool requiresSlip = true;
 
     final route = DialogRoute<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           return AlertDialog(
-            title: const Text('Add Credit Customer'),
+            title: const Text('Add credit customer'),
             content: SingleChildScrollView(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 440),
@@ -99,7 +100,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Company Name *',
+                    const Text('Company name *',
                         style: const TextStyle(
                             fontSize: 13, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 4),
@@ -110,7 +111,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                       onChanged: (_) => setDialogState(() => error = ''),
                     ),
                     const SizedBox(height: 14),
-                    const Text('Contact Person *',
+                    const Text('Contact person *',
                         style: const TextStyle(
                             fontSize: 13, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 4),
@@ -121,7 +122,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                       onChanged: (_) => setDialogState(() => error = ''),
                     ),
                     const SizedBox(height: 14),
-                    const Text('Payment Terms (days) *',
+                    const Text('Days to pay *',
                         style: const TextStyle(
                             fontSize: 13, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 4),
@@ -133,13 +134,24 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                       onChanged: (_) => setDialogState(() => error = ''),
                     ),
                     const SizedBox(height: 14),
-                    const Text('Approved credit limit (NGN) *'),
+                    const Text('Credit limit (₦) *'),
                     TextField(
                         controller: limitController,
                         keyboardType: const TextInputType.numberWithOptions(
                             decimal: true),
                         decoration: const InputDecoration(
-                            hintText: 'Maximum approved outstanding balance')),
+                            hintText: 'Maximum amount this customer can owe')),
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      key: const ValueKey('new-customer-requires-slip'),
+                      contentPadding: EdgeInsets.zero,
+                      value: requiresSlip,
+                      onChanged: (v) => setDialogState(() => requiresSlip = v),
+                      title: const Text('Requisition slip for every sale'),
+                      subtitle: Text(requiresSlip
+                          ? 'Attendants must add a photo of the signed slip.'
+                          : 'Attendants can sell without a slip photo.'),
+                    ),
                     if (error.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       Text(
@@ -195,6 +207,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                           contactPerson: contact,
                           paymentTermsDays: terms,
                           creditLimit: creditLimit,
+                          requiresRequisitionSlip: requiresSlip,
                         );
                         if (!mounted) return;
                         if (ctx.mounted) Navigator.pop(ctx);
@@ -205,7 +218,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                   foregroundColor: Theme.of(ctx).colorScheme.onPrimary,
                   minimumSize: const Size(48, 48),
                 ),
-                child: const Text('Add Customer'),
+                child: const Text('Add customer'),
               ),
             ],
           );
@@ -404,7 +417,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                         child: CircularProgressIndicator(
                             strokeWidth: 2,
                             color: Theme.of(context).colorScheme.onPrimary))
-                    : const Text('Record Repayment'),
+                    : const Text('Record repayment'),
               ),
             ],
           );
@@ -415,6 +428,49 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
     await Navigator.of(context).push(route);
     await route.completed;
     amountController.dispose();
+  }
+
+  Future<void> _setSlipRequirement(CreditCustomer customer, bool v) async {
+    final ok = await state.setRequisitionSlipRequirement(customer.id, v);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: ok ? AppColors.ok : AppColors.bad,
+      content: Text(ok
+          ? (v
+              ? '${customer.name}: a requisition slip is now required for every sale.'
+              : '${customer.name}: credit sales no longer need a slip photo.')
+          : 'Could not change the slip setting. Connect to the internet and try again.'),
+    ));
+  }
+
+  /// A director can switch the requisition slip rule; everyone else sees it.
+  Widget _slipControl(CreditCustomer customer, {bool compact = false}) {
+    final label = customer.requiresRequisitionSlip
+        ? 'Slip required'
+        : 'No slip needed';
+    if (state.currentUser.role != UserRole.director) {
+      return StatusChip(
+          label: label,
+          type: customer.requiresRequisitionSlip
+              ? ChipType.draft
+              : ChipType.warn);
+    }
+    final toggle = Switch(
+      key: ValueKey('slip-${customer.id}'),
+      value: customer.requiresRequisitionSlip,
+      onChanged: (v) => _setSlipRequirement(customer, v),
+    );
+    if (compact) {
+      return Tooltip(message: 'Requisition slip for every sale', child: toggle);
+    }
+    return Row(children: [
+      Expanded(
+        child: Text('Requisition slip for every sale',
+            style: Theme.of(context).textTheme.bodyMedium),
+      ),
+      toggle,
+    ]);
   }
 
   Widget _mobileCustomerCard(CreditCustomer customer) {
@@ -445,7 +501,9 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
             const SizedBox(height: AppSpacing.sm),
             Text('Last repayment: ${customer.lastRepayment}'),
             const SizedBox(height: 4),
-            Text('Payment terms: ${customer.dueDate}'),
+            Text('Days to pay: ${customer.dueDate}'),
+            const SizedBox(height: AppSpacing.sm),
+            _slipControl(customer),
             const SizedBox(height: AppSpacing.md),
             SizedBox(
               width: double.infinity,
@@ -682,14 +740,15 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                               fontWeight: FontWeight.bold,
                               color: Theme.of(context).colorScheme.onSurface),
                           columns: const [
-                            DataColumn(label: const Text('Customer Account')),
+                            DataColumn(label: const Text('Customer')),
                             DataColumn(
                                 label: const Align(
                                     alignment: Alignment.centerRight,
-                                    child: const Text('Outstanding Debt')),
+                                    child: const Text('Amount owed')),
                                 numeric: true),
-                            DataColumn(label: const Text('Last Repayment')),
-                            DataColumn(label: const Text('Payment Terms')),
+                            DataColumn(label: const Text('Last repayment')),
+                            DataColumn(label: const Text('Days to pay')),
+                            DataColumn(label: const Text('Requisition slip')),
                             DataColumn(label: const Text('Status')),
                             DataColumn(label: const Text('Actions')),
                           ],
@@ -712,6 +771,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
                                 ),
                                 DataCell(Text(cust.lastRepayment)),
                                 DataCell(Text(cust.dueDate)),
+                                DataCell(_slipControl(cust, compact: true)),
                                 DataCell(
                                   StatusChip(
                                     label: cust.status ==
@@ -751,7 +811,7 @@ class _CreditCustomersScreenState extends State<CreditCustomersScreen> {
 
                 const SizedBox(height: AppSpacing.xs),
                 Text(
-                  'Note: Only Directors can authorize new credit customers and set credit limits.',
+                  'Only a director can add credit customers, set credit limits and decide which customers need a requisition slip.',
                   style: TextStyle(
                       fontSize: 13,
                       color: Theme.of(context).colorScheme.onSurfaceVariant),

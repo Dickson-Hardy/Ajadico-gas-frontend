@@ -168,7 +168,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Fuel prices'), findsOneWidget);
-    expect(find.text('Only authorised staff can change prices'), findsOneWidget);
+    expect(find.text('Station manager or director only'), findsOneWidget);
     expect(find.text('New prices start when saved'), findsOneWidget);
     expect(find.text('Meter readings at price change'), findsOneWidget);
     expect(tester.takeException(), isNull);

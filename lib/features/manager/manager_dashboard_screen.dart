@@ -480,7 +480,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
 
                 // 5. Shift Adjustments Ledger (if any)
                 if (state.shiftAdjustments.isNotEmpty) ...[
-                  Text('Pump expenses & non-sale fuel',
+                  Text('Shift expenses, pump test & company use',
                       style: Theme.of(context).textTheme.titleLarge),
                   const SizedBox(height: AppSpacing.sm),
                   ShiftAdjustmentLedger(
@@ -781,7 +781,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                             color:
                                 Theme.of(context).colorScheme.outlineVariant),
                         Text(
-                          'Active Prices (Authorized by Director):',
+                          'Current pump prices:',
                           style: TextStyle(
                               fontSize: 13,
                               color: Theme.of(context)
@@ -841,7 +841,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                           child: const Text('Cash count')),
                       OutlinedButton(
                           onPressed: deposit,
-                          child: const Text('Bank deposit')),
+                          child: const Text('Bank lodgement')),
                       TextButton(
                           onPressed: () =>
                               ShiftSummaryExportDialog.show(context),
@@ -870,7 +870,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                   child: OutlinedButton.icon(
                       icon: const Icon(Icons.account_balance),
                       onPressed: deposit,
-                      label: const Text('Bank deposit'))),
+                      label: const Text('Bank lodgement'))),
               const SizedBox(width: AppSpacing.xs),
               IconButton(
                   icon: const Icon(Icons.copy_outlined),
@@ -1196,7 +1196,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                       ])),
           ],
           const SizedBox(height: 16),
-          Text('Bank deposits are confirmed separately by Senior.',
+          Text('Bank deposits are confirmed separately by a director.',
               style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13)),
         ]));
   }
@@ -1210,7 +1210,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
         pendingVerifications > 0 ||
         unresolvedDifferences > 0 ||
         totalDepositsPending > 0 ||
-        state.tanks.any((t) => t.hasDeficit || t.isLowStock);
+        state.tanks.any((t) => state.dipCheckFlagged(t) || t.isLowStock);
 
     final attentionDark = Theme.of(context).brightness == Brightness.dark;
     final scheme = Theme.of(context).colorScheme;
@@ -1300,13 +1300,15 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                   type: totalDepositsPending > 0 ? ChipType.bank : ChipType.ok,
                 ),
               ),
-              ...state.tanks.where((t) => t.hasDeficit).map((t) {
+              ...state.tanks.where(state.dipCheckFlagged).map((t) {
+                final diff = state.latestDipCheckDifference(t.code)!;
                 return _buildActionRow(
-                  '${t.product} · ${t.code} stock difference',
+                  'Dip check: ${t.product} · ${t.code}',
                   StatusChip(
-                    label:
-                        '${t.variance >= 0 ? '+' : '−'}${CurrencyFormatter.formatLitres(t.variance.abs())}',
-                    type: ChipType.bad,
+                    label: diff < 0
+                        ? 'Short −${CurrencyFormatter.formatLitres(diff.abs())}'
+                        : 'Excess +${CurrencyFormatter.formatLitres(diff)}',
+                    type: diff < 0 ? ChipType.bad : ChipType.warn,
                   ),
                 );
               }),
@@ -1413,7 +1415,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
               ),
             ActionChip(
               avatar: const Icon(Icons.account_balance, size: 18),
-              label: const Text('Record a bank deposit'),
+              label: const Text('Record bank lodgement'),
               backgroundColor: AppColors.bank.withValues(alpha: 0.12),
               side: const BorderSide(color: AppColors.bank),
               onPressed: () => _openBankDepositDialog(

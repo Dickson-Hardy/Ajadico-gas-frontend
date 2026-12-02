@@ -277,7 +277,7 @@ void main() {
       expect(find.text('Awaiting approval'), findsNWidgets(4));
       expect(tester.takeException(), isNull);
       final button = tester.widget<FilledButton>(
-          find.widgetWithText(FilledButton, 'Review & submit final handover'));
+          find.widgetWithText(FilledButton, 'Close my shift'));
       expect(button.onPressed, isNull);
       if (size.width == 390) await capture('01-shift-expense-ledger');
     }

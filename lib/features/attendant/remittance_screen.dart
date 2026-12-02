@@ -84,11 +84,11 @@ class _RemittanceScreenState extends State<RemittanceScreen>
   /// Advance blockers surfaced before the attendant fills the whole form.
   String? get _gateMessage {
     if (state.currentShiftAdjustments.hasPending) {
-      return 'Some expenses or non-sale fuel entries still need supervisor approval before final handover.';
+      return 'Some expenses or pump test entries still need the cashier or manager to approve them before you close your shift.';
     }
     if (!state.closingReadingsSubmitted ||
         state.totalAttendantPendingDrops() > 0) {
-      return 'Save closing readings and have the cashier confirm earlier cash submissions before final handover.';
+      return 'Save your closing readings and wait for the cashier to confirm your cash drops before you close your shift.';
     }
     return null;
   }
@@ -190,7 +190,7 @@ class _RemittanceScreenState extends State<RemittanceScreen>
           backgroundColor: AppColors.ok,
           behavior: SnackBarBehavior.floating,
           content: Text(
-              'Remittance saved and queued locally for cashier verification.'),
+              'Shift account saved on this device. It goes to the cashier when the tablet is online.'),
         ),
       );
 
@@ -201,7 +201,7 @@ class _RemittanceScreenState extends State<RemittanceScreen>
         const SnackBar(
           backgroundColor: AppColors.bad,
           behavior: SnackBarBehavior.floating,
-          content: Text('Could not submit the remittance. Please try again.'),
+          content: Text('Could not send your shift account. Please try again.'),
         ),
       );
     } finally {
@@ -401,8 +401,8 @@ class _RemittanceScreenState extends State<RemittanceScreen>
                                     label: _varianceBalanced
                                         ? 'Balanced'
                                         : (_variance < 0
-                                            ? 'Shortfall'
-                                            : 'Surplus'),
+                                            ? 'Shortage'
+                                            : 'Excess'),
                                     type: _varianceBalanced
                                         ? ChipType.ok
                                         : (_variance < 0
@@ -515,7 +515,7 @@ class _RemittanceScreenState extends State<RemittanceScreen>
                                               ? 'A shortage needs review before any pay deduction'
                                               : (_varianceBalanced
                                                   ? 'Shift collections balanced'
-                                                  : 'Surplus recorded for review'),
+                                                  : 'Excess recorded for review'),
                                           style: TextStyle(
                                             fontSize: 11,
                                             fontWeight: FontWeight.w600,
@@ -658,7 +658,7 @@ class _RemittanceScreenState extends State<RemittanceScreen>
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Handover Entries',
+                                'Shift entries',
                                 style: TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.bold,

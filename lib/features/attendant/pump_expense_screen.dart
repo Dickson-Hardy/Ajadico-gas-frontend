@@ -193,7 +193,7 @@ class _PumpExpenseScreenState extends State<PumpExpenseScreen>
                       stepNumber: 1,
                       title: 'Select Expense Category',
                       subtitle:
-                          'Choose an authorized category configured in the operational policy.',
+                          'Choose one of the expense categories set by the director.',
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -245,7 +245,7 @@ class _PumpExpenseScreenState extends State<PumpExpenseScreen>
                     // Step 2: Amount & Reason
                     StepCard(
                       stepNumber: 2,
-                      title: 'Amount & Authorized Purpose',
+                      title: 'Amount and purpose',
                       subtitle:
                           'Enter the exact amount paid from pouch and what was purchased.',
                       child: Column(

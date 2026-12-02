@@ -520,7 +520,7 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                                   buildTableHeader('Cash (₦)'),
                                   buildTableHeader('POS / Bank (₦)'),
                                   buildTableHeader('Credit (₦)'),
-                                  buildTableHeader('Variance (₦)'),
+                                  buildTableHeader('Difference (₦)'),
                                   buildTableHeader('Status'),
                                 ],
                               ),
@@ -617,7 +617,7 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                                     state.totalCountedCash),
                                 isBold: true),
                             buildSummaryRow(
-                              'Drawer Variance:',
+                              'Safe difference:',
                               CurrencyFormatter.formatVariance(
                                   state.cashDrawerVariance),
                               isBold: true,
@@ -719,7 +719,7 @@ class ShiftSummaryExportDialog extends StatelessWidget {
                                 buildTableHeader('Capacity (L)'),
                                 buildTableHeader('Physical Dip (L)'),
                                 buildTableHeader('Calculated (L)'),
-                                buildTableHeader('Variance (L)'),
+                                buildTableHeader('Difference (L)'),
                                 buildTableHeader('Ullage (L)'),
                               ],
                             ),

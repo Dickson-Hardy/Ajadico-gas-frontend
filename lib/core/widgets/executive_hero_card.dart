@@ -114,7 +114,7 @@ class ExecutiveHeroCard extends StatelessWidget {
               OutlinedButton.icon(
                   onPressed: onDepositPressed,
                   icon: const Icon(Icons.account_balance_outlined, size: 17),
-                  label: const Text('Record deposit')),
+                  label: const Text('Record lodgement')),
             if (onExportPressed != null)
               TextButton.icon(
                   onPressed: onExportPressed,

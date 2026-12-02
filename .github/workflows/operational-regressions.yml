@@ -17,6 +17,8 @@ jobs:
         run: npm install --prefix .dart_tool/sql-runtime @electric-sql/pglite@0.5.11
       - name: Test migrations, permissions and financial transactions
         run: node scripts/test_database.mjs
+      - name: Test manager prices, credit slips and dip-to-dip checks
+        run: node scripts/test_field_operations_database.mjs
       - name: Test PIN endpoint boundary
         run: node --test scripts/tablet_login.test.mjs
       - name: Type-check hosted PIN function

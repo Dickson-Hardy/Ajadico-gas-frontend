@@ -127,7 +127,7 @@ class _DailyCashCountScreenState extends State<DailyCashCountScreen> {
               const SizedBox(height: 6),
               Text(
                 'Variance: ${CurrencyFormatter.formatVariance(diff)}'
-                '${diff < 0 ? ' (shortage)' : (diff > 0 ? ' (overage)' : ' (balanced)')}',
+                '${diff < 0 ? ' (shortage)' : (diff > 0 ? ' (excess)' : ' (balanced)')}',
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
                   color: diff < 0
@@ -680,9 +680,9 @@ class _DailyCashCountScreenState extends State<DailyCashCountScreen> {
                                           children: [
                                             Text(
                                               diff < 0
-                                                  ? 'Safe Drawer Variance — Shortage'
+                                                  ? 'Safe count: shortage'
                                                   : (diff > 0
-                                                      ? 'Safe Drawer Variance — Overage'
+                                                      ? 'Safe count: excess'
                                                       : 'Safe Drawer Variance — Balanced'),
                                               style: TextStyle(
                                                   fontSize: 13,
@@ -1094,7 +1094,7 @@ class _DailyCashCountScreenState extends State<DailyCashCountScreen> {
               _detailLine('Cash expenses paid',
                   CurrencyFormatter.formatNaira(expenses)),
               _detailLine(
-                'Variance',
+                'Difference',
                 variance.abs() < 1
                     ? 'Balanced'
                     : '${variance > 0 ? '+' : '−'}${CurrencyFormatter.formatNaira(variance.abs())}',

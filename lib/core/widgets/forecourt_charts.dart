@@ -623,7 +623,7 @@ class TankDepletionTrendCard extends StatelessWidget {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Text('Dip Variance',
+                  Text('Dip difference',
                       style: AppTypography.caption(
                           color:
                               isDark ? AppColors.darkMuted : AppColors.muted)),

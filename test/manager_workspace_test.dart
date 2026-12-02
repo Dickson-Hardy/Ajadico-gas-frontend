@@ -138,29 +138,45 @@ void main() {
     expect(find.text('Record a tank dip'), findsOneWidget);
     expect(
         find.widgetWithText(ActionChip, 'Record a delivery'), findsOneWidget);
-    expect(find.text('Record a bank deposit'), findsOneWidget);
+    expect(find.text('Record bank lodgement'), findsOneWidget);
 
     // ------------------------------------------------------------------------
     // SCENARIO 2: Tank Dip Screen Variance Severity & Accounting Education
     // ------------------------------------------------------------------------
+    // Yesterday's dip on T1 read 24,300 L when calculated stock was 24,050 L.
+    // Calculated stock is now 24,000 L (50 L sold), so today should read 24,250 L.
+    state.setTankDipHistoryForTesting([
+      {
+        'tank_code': 'T1',
+        'product': 'PMS',
+        'physical_dip_litres': 24300,
+        'book_stock_litres': 24050,
+        'recorded_at': '2026-10-12T06:30:00Z',
+      }
+    ]);
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.lightTheme,
       home: TankDipScreen(onBack: () {}, onSuccess: () {}),
     ));
     await tester.pumpAndSettle();
 
-    // Verify Measurement vs Correction Educational guidance
-    expect(find.text('Measured stock and calculated stock'), findsOneWidget);
-    expect(find.textContaining('A dip records the fuel you measured.'),
+    expect(find.text('How the dip check works'), findsOneWidget);
+    expect(find.textContaining('Expected stock = your last dip'),
         findsOneWidget);
+    expect(find.text('Expected now: 24,250.0 L'), findsOneWidget);
+    expect(find.text('Sold since (net): 50.0 L'), findsOneWidget);
+    // T2 has no earlier dip, so it starts the chain.
+    expect(find.textContaining('First dip on this tank'), findsOneWidget);
 
-    // Enter a physical dip reading to trigger the Variance Breakdown Card
-    final dipFields = find.byType(TextFormField);
-    if (dipFields.evaluate().isNotEmpty) {
-      await tester.enterText(dipFields.first, '24500');
-      await tester.pump();
-      expect(find.text('Variance Breakdown & Audit Severity'), findsOneWidget);
-    }
+    // A dip 50 L below the expected stock is short and flagged.
+    await tester.enterText(find.byType(TextField).first, '24200');
+    await tester.pump();
+    expect(find.textContaining('Short by 50.0 L'), findsOneWidget);
+    // Within the tolerance it is not flagged.
+    await tester.enterText(find.byType(TextField).first, '24240');
+    await tester.pump();
+    expect(find.textContaining('Within 20 L'), findsOneWidget);
+    state.setTankDipHistoryForTesting(const []);
 
     // ------------------------------------------------------------------------
     // SCENARIO 3: Fuel Delivery 3-Step Guided Workflow & Discrepancy Preview

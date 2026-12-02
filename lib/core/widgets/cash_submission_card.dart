@@ -203,7 +203,7 @@ class _CashCountDialogState extends State<_CashCountDialog> {
         canPop: !saving,
         child: AlertDialog(
             title: Text(widget.correction
-                ? 'Correct cash submission'
+                ? 'Correct cash drop'
                 : 'Count received cash'),
             content: SizedBox(
                 width: 440,

@@ -143,12 +143,12 @@ void main() {
       await tester.tap(find.text('Record closing readings'));
       expect(readingsOpened, isTrue);
       if (size.width == 320) {
-        await tester.ensureVisible(find.text('Add cash submission'));
-        await tester.tap(find.text('Add cash submission'));
+        await tester.ensureVisible(find.text('Add cash drop'));
+        await tester.tap(find.text('Add cash drop'));
         await tester.pumpAndSettle();
         expect(find.byType(AlertDialog), findsOneWidget);
         await tester.enterText(find.byType(TextField).first, '0');
-        await tester.tap(find.text('Submit Drop to Cashier'));
+        await tester.tap(find.text('Give cash drop to cashier'));
         await tester.pump();
         expect(
             find.text('Enter a valid drop amount in naira.'), findsOneWidget);
@@ -173,8 +173,8 @@ void main() {
     await tester.ensureVisible(find.text('Total cash submitted'));
     await tester.pumpAndSettle();
     await capture('02-my-shift-submissions');
-    await tester.ensureVisible(find.text('Review & submit final handover'));
-    await tester.tap(find.text('Review & submit final handover'));
+    await tester.ensureVisible(find.text('Close my shift'));
+    await tester.tap(find.text('Close my shift'));
     expect(handoverOpened, isTrue);
     state.submitRemittance(
         cash: 1200000,

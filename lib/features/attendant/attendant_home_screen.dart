@@ -161,7 +161,7 @@ class _AttendantHomeScreenState extends State<AttendantHomeScreen> {
             return AlertDialog(
               insetPadding:
                   const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-              title: const Text('Add cash submission'),
+              title: const Text('Add cash drop'),
               content: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 440),
                 child: SingleChildScrollView(
@@ -184,7 +184,7 @@ class _AttendantHomeScreenState extends State<AttendantHomeScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text('Total Drops Handed Over This Shift',
+                                  Text('Cash drops this shift',
                                       style: TextStyle(
                                           fontSize: 12,
                                           color: Theme.of(context)
@@ -318,7 +318,7 @@ class _AttendantHomeScreenState extends State<AttendantHomeScreen> {
                     }
                   },
                   icon: const Icon(Icons.send, size: 16),
-                  label: const Text('Submit Drop to Cashier'),
+                  label: const Text('Give cash drop to cashier'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.ok,
                     foregroundColor: Theme.of(context).colorScheme.onPrimary,
@@ -623,7 +623,7 @@ class _AttendantHomeScreenState extends State<AttendantHomeScreen> {
                     }
                   },
                   icon: const Icon(Icons.check, size: 16),
-                  label: const Text('Save Transaction'),
+                  label: const Text('Save payment'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.pos,
                     foregroundColor: Theme.of(context).colorScheme.onPrimary,
@@ -872,7 +872,7 @@ class _AttendantHomeScreenState extends State<AttendantHomeScreen> {
           description:
               'You have ${adjustments.pendingCount} expense or fuel entries waiting for approval.',
           blockerReason:
-              'Resolve pending expenses and non-sale fuel entries before final handover.',
+              'Resolve pending expenses and pump test entries before you close your shift.',
           status: PriorityCardStatus.blocked,
           statusLabel: 'Blocked',
           actionLabel: 'Review handover',
@@ -1000,7 +1000,7 @@ class _AttendantHomeScreenState extends State<AttendantHomeScreen> {
 
                   _section('Cash handed to the cashier', [
                     if (drops.isEmpty)
-                      const Text('No cash submitted during this shift yet.'),
+                      const Text('No cash drops this shift yet.'),
                     for (var i = 0; i < drops.length; i++) ...[
                       Text('Submission ${i + 1}',
                           style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -1016,7 +1016,7 @@ class _AttendantHomeScreenState extends State<AttendantHomeScreen> {
                             ? null
                             : _openCashDropDialog,
                         icon: const Icon(Icons.add),
-                        label: const Text('Add cash submission')),
+                        label: const Text('Add cash drop')),
                   ]),
 
                   _section('Other payments & credit', [
@@ -1056,7 +1056,7 @@ class _AttendantHomeScreenState extends State<AttendantHomeScreen> {
                       OutlinedButton(
                           onPressed:
                               handover != null ? null : widget.onOpenFuelReturn,
-                          child: const Text('Fuel returns & company use')),
+                          child: const Text('Pump test & company use')),
                     ]),
                   ]),
 
@@ -1079,16 +1079,16 @@ class _AttendantHomeScreenState extends State<AttendantHomeScreen> {
                             ? null
                             : widget.onOpenRemittance,
                         icon: const Icon(Icons.fact_check_outlined),
-                        label: const Text('Review & submit final handover')),
+                        label: const Text('Close my shift')),
                     if (handover == null && !state.closingReadingsSubmitted)
                       const Text(
-                          'Save closing readings before the final handover.'),
+                          'Save your closing readings before you close your shift.'),
                     if (pending > 0)
                       const Text(
                           'The cashier must confirm earlier cash submissions before you finalize.'),
                     if (adjustments.hasPending)
                       const Text(
-                          'Resolve pending expenses and non-sale fuel entries before final handover.'),
+                          'Resolve pending expenses and pump test entries before you close your shift.'),
                   ]),
 
                   _section('Check your shift totals', [
@@ -1098,7 +1098,7 @@ class _AttendantHomeScreenState extends State<AttendantHomeScreen> {
                             ? CurrencyFormatter.formatNaira(sales)
                             : 'Not ready'),
                     _line(
-                        'Approved non-sale fuel',
+                        'Approved pump test & company use',
                         CurrencyFormatter.formatNaira(
                             handover?.approvedNonSaleFuel ??
                                 adjustments.approvedFuelValue)),

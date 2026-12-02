@@ -245,7 +245,7 @@ class _TankChangeoverDialogState extends State<TankChangeoverDialog> {
               foregroundColor: Theme.of(context).colorScheme.onPrimary,
               minimumSize: const Size(0, 48),
             ),
-            child: const Text('Authorize Switch'),
+            child: const Text('Confirm switch'),
           ),
         ],
       ),

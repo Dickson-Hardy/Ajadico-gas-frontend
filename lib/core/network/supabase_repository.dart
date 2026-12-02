@@ -1729,6 +1729,7 @@ class SupabaseRepository {
           status: row['status'] == 'overdue'
               ? CustomerCreditStatus.overdue
               : CustomerCreditStatus.current,
+          requiresRequisitionSlip: row['requires_requisition_slip'] != false,
         );
       }).toList();
     } catch (e) {
@@ -2477,6 +2478,22 @@ class SupabaseRepository {
     }
   }
 
+  /// Director-only per-customer setting (the server rejects anyone else).
+  Future<bool> setRequisitionSlipRequirement(
+      String customerId, bool required) async {
+    if (!_isConnected) return false;
+    try {
+      final rows = await client
+          .from('credit_customers')
+          .update({'requires_requisition_slip': required})
+          .eq('id', customerId)
+          .select('id');
+      return (rows as List).isNotEmpty;
+    } catch (e) {
+      return false;
+    }
+  }
+
   /// Onboard a credit customer directly (online path).
   Future<bool> createCreditCustomer({
     required String id,
@@ -2485,11 +2502,13 @@ class SupabaseRepository {
     required int paymentTermsDays,
     required String stationCode,
     double creditLimit = 0,
+    bool requiresRequisitionSlip = true,
   }) async {
     if (!_isConnected) return false;
     try {
       final stationUuid = await _resolveStationUuid(stationCode);
       await client.from('credit_customers').insert({
+        'requires_requisition_slip': requiresRequisitionSlip,
         'id': id,
         'company_name': companyName,
         'contact_person': contactPerson,

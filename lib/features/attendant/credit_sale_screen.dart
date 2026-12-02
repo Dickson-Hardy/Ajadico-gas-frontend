@@ -45,6 +45,10 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
   final _evidenceOwner = OfflineSyncService.instance.captureOwner;
 
   CreditCustomer? _selectedCustomer;
+
+  /// The director sets this per customer; unknown customers default to needing a slip.
+  bool get _slipRequired => _selectedCustomer?.requiresRequisitionSlip ?? true;
+  bool get _slipReady => !_slipRequired || _requisitionUploaded;
   int? _selectedNozzleNumber;
   final TextEditingController _litresController = TextEditingController();
   final TextEditingController _vehicleController = TextEditingController();
@@ -123,15 +127,15 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
   bool _validate() {
     setState(() {
       _customerError = _selectedCustomer == null
-          ? 'Select an authorized credit customer'
+          ? 'Choose the credit customer'
           : null;
       _litresError =
-          _litres <= 0 ? 'Enter the litres dispensed on the requisition' : null;
+          _litres <= 0 ? 'Enter the litres sold' : null;
       _vehicleError = _vehicleController.text.trim().isEmpty
-          ? 'Enter the vehicle registration plate number'
+          ? 'Enter the vehicle plate number'
           : null;
-      _photoError = !_requisitionUploaded
-          ? 'Attach the signed requisition slip photo'
+      _photoError = !_slipReady
+          ? 'This customer needs a photo of the signed requisition slip'
           : null;
     });
     return _customerError == null &&
@@ -168,7 +172,7 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
               _buildSummaryLine('Driver', _driverController.text.trim()),
             const Divider(height: 18),
             _buildSummaryLine(
-                'Total Amount', CurrencyFormatter.formatNaira(_totalAmount),
+                'Amount', CurrencyFormatter.formatNaira(_totalAmount),
                 isTotal: true),
           ],
         ),
@@ -186,7 +190,7 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
               backgroundColor: AppColors.primary,
               foregroundColor: Theme.of(ctx).colorScheme.onPrimary,
             ),
-            child: const Text('Confirm & Record'),
+            child: const Text('Save credit sale'),
           ),
         ],
       ),
@@ -277,9 +281,9 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
       stationName: state.currentStationName,
       taskTitle: 'Credit sale',
       guidance: const [
-        'Choose the approved customer and the nozzle used.',
+        'Choose the customer and the pump used.',
         'Enter the litres and vehicle details.',
-        'Check the amount and attach the required evidence before saving.'
+        'Check the amount and add the slip photo if this customer needs one.'
       ],
       appBar: WorkspaceAppBar(
         context: context,
@@ -319,14 +323,14 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                           eyebrow: 'YOUR SHIFT',
                           title: 'Record a credit sale',
                           description:
-                              'Record fuel sold to an approved credit customer. Keep it separate from cash and electronic payments.'),
+                              'Record fuel given on credit to an approved customer. Do not add it to your cash, POS or transfers.'),
 
                       // Step 1: Customer Selection
                       StepCard(
                         stepNumber: 1,
-                        title: 'Select Credit Customer',
+                        title: 'Credit customer',
                         subtitle:
-                            'Only pre-approved credit accounts may receive fuel without immediate cash.',
+                            'Only customers approved by a director can buy on credit.',
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -340,7 +344,7 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                                   borderRadius: AppRadii.controlRadius,
                                 ),
                                 child: Text(
-                                  'No credit customers loaded. Connect online or ask your manager to set up credit accounts.',
+                                  'No credit customers found. Connect to the internet, or ask your manager.',
                                   style: TextStyle(
                                       fontSize: 12,
                                       color:
@@ -354,7 +358,7 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                                 isExpanded: true,
                                 initialValue: _selectedCustomer,
                                 decoration: InputDecoration(
-                                  labelText: 'Authorized Customer Account *',
+                                  labelText: 'Customer *',
                                   errorText: _customerError,
                                   border: const OutlineInputBorder(),
                                 ),
@@ -382,9 +386,9 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                       // Step 2: Pump & Quantity
                       StepCard(
                         stepNumber: 2,
-                        title: 'Pump & Litres Dispensed',
+                        title: 'Pump and litres',
                         subtitle:
-                            'Select the nozzle and enter total volume dispensed from the pump dial.',
+                            'Choose the pump and enter the litres sold.',
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -392,7 +396,7 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                               isExpanded: true,
                               initialValue: _selectedNozzleNumber,
                               decoration: const InputDecoration(
-                                labelText: 'Dispenser Pump / Product *',
+                                labelText: 'Pump *',
                                 border: OutlineInputBorder(),
                               ),
                               items: state.nozzles.map((n) {
@@ -422,7 +426,7 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                                     RegExp(r'[0-9.,]')),
                               ],
                               decoration: InputDecoration(
-                                labelText: 'Litres Dispensed *',
+                                labelText: 'Litres sold *',
                                 hintText: 'e.g. 50.0',
                                 suffixText: 'L',
                                 errorText: _litresError,
@@ -448,7 +452,7 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      'Calculated Credit Sale Value',
+                                      'Credit sale amount',
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         fontSize: 13,
@@ -475,9 +479,12 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                       // Step 3: Vehicle, Driver & Requisition Proof
                       StepCard(
                         stepNumber: 3,
-                        title: 'Vehicle & Signed Requisition',
-                        subtitle:
-                            'Enter vehicle plate and photograph the physical customer requisition slip.',
+                        title: _slipRequired
+                            ? 'Vehicle and requisition slip'
+                            : 'Vehicle details',
+                        subtitle: _slipRequired
+                            ? 'Enter the plate number and take a photo of the signed requisition slip.'
+                            : 'Enter the plate number. The director does not require a requisition slip for this customer.',
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -485,7 +492,7 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                               controller: _vehicleController,
                               decoration: InputDecoration(
                                 labelText:
-                                    'Vehicle Registration Plate Number *',
+                                    'Vehicle plate number *',
                                 hintText: 'e.g. LAG-923-AA',
                                 errorText: _vehicleError,
                                 border: const OutlineInputBorder(),
@@ -499,7 +506,7 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                             TextField(
                               controller: _driverController,
                               decoration: const InputDecoration(
-                                labelText: 'Driver Name (Optional)',
+                                labelText: 'Driver name (optional)',
                                 hintText: 'e.g. John Okon',
                                 border: OutlineInputBorder(),
                               ),
@@ -507,9 +514,12 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                             ),
                             const SizedBox(height: 14),
                             EvidencePhotoPicker(
-                              title: 'Signed Requisition Slip *',
-                              subtitle:
-                                  'A photo of the physically signed customer purchase order is mandatory.',
+                              title: _slipRequired
+                                  ? 'Signed requisition slip *'
+                                  : 'Requisition slip (optional)',
+                              subtitle: _slipRequired
+                                  ? 'The director requires a photo of the signed slip for this customer.'
+                                  : 'Add a photo if the customer gave you a slip.',
                               photoType: 'credit',
                               stationName: state.currentStationName,
                               staffName: state.currentUser.displayName,
@@ -558,13 +568,13 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (!_isSubmitting && (!hasNozzles || !_requisitionUploaded))
+            if (!_isSubmitting && (!hasNozzles || !_slipReady))
               Padding(
                 padding: const EdgeInsets.only(bottom: 8, top: 4),
                 child: Text(
                   !hasNozzles
                       ? 'No pumps are configured for this shift. Ask your manager to assign pumps.'
-                      : 'Attach the signed requisition slip photo to enable confirmation.',
+                      : 'Add the photo of the signed requisition slip to continue.',
                   textAlign: TextAlign.center,
                   style:
                       TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
@@ -584,15 +594,15 @@ class _CreditSaleScreenState extends State<CreditSaleScreen>
                           )
                         : const Icon(Icons.check),
                     onPressed:
-                        (_isSubmitting || !hasNozzles || !_requisitionUploaded)
+                        (_isSubmitting || !hasNozzles || !_slipReady)
                             ? null
                             : () {
                                 if (_validate()) _showConfirmation();
                               },
                     label: Text(
                       _isSubmitting
-                          ? 'Logging Credit Dispensing...'
-                          : 'Confirm credit sale & debit customer',
+                          ? 'Saving credit sale...'
+                          : 'Save credit sale',
                     ),
                   ),
                 ),

@@ -117,7 +117,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Correct and resubmit'));
     await tester.pumpAndSettle();
-    expect(find.text('Correct cash submission'), findsOneWidget);
+    expect(find.text('Correct cash drop'), findsOneWidget);
     await tester.enterText(
         find.widgetWithText(TextField, 'Correct cash amount (₦)'), '48000');
     await tester.pumpAndSettle();

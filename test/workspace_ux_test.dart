@@ -156,7 +156,7 @@ void main() {
           group: 'Administration'),
       const WorkspaceDestination(
           id: 'deposits',
-          label: 'Deposit approvals',
+          label: 'Lodgement approvals',
           icon: Icons.account_balance_outlined,
           group: 'Accounts'),
     ];
@@ -237,7 +237,7 @@ void main() {
     await tester.pump();
     expect(find.byTooltip('Clear search'), findsNothing);
     await capture('02-staff-directory');
-    await tester.tap(find.text('Deposit approvals').first);
+    await tester.tap(find.text('Lodgement approvals').first);
     await tester.pump();
     expect(selected, 'deposits');
     await tester.tap(find.text('Confirmed').first);
@@ -342,9 +342,9 @@ void main() {
     await capture('08-mobile-credit-account');
     await tester.tap(find.text('Repayment'));
     await tester.pumpAndSettle();
-    expect(find.text('Record Repayment'), findsWidgets);
+    expect(find.text('Record repayment'), findsWidgets);
     await tester.enterText(find.byType(TextField).last, '0');
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Record Repayment'));
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Record repayment'));
     await tester.pump();
     expect(find.text('Enter an amount greater than ₦0.'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
@@ -426,7 +426,7 @@ void main() {
     expect(find.byType(ClosingReadingsScreen), findsOneWidget);
     expect(
         find.byType(AttendantHomeScreen, skipOffstage: false), findsOneWidget);
-    await tester.tap(find.text('Save dials & proceed to remittance'));
+    await tester.tap(find.text('Save readings and continue'));
     await tester.pumpAndSettle();
     expect(find.byType(ClosingReadingsScreen), findsNothing);
     expect(find.byType(AttendantHomeScreen), findsOneWidget);

@@ -246,6 +246,7 @@ class _AppShellState extends State<AppShell> {
           AppView.expenseEntry,
           AppView.tankDip,
           AppView.fuelDelivery,
+          AppView.priceChange,
           AppView.creditCustomers,
           AppView.staffManagement,
         ];
@@ -274,7 +275,7 @@ class _AppShellState extends State<AppShell> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-              '${_viewName(view)} is not available to ${state.currentUser.role.name} accounts.'),
+              '${_workspaceLabel(view)} is not available to your account.'),
           backgroundColor: AppColors.bad,
         ),
       );
@@ -319,21 +320,21 @@ class _AppShellState extends State<AppShell> {
         AppView.login => 'Sign in',
         AppView.attendantHome => 'My shift',
         AppView.closingReadings => 'Meter readings',
-        AppView.remittance => 'Shift remittance',
+        AppView.remittance => 'Close my shift',
         AppView.creditSale => 'Credit sale',
-        AppView.fuelReturn => 'Non-sale fuel',
-        AppView.verifySubmission => 'Shift verification',
-        AppView.dailyCashCount => 'Cash reconciliation',
+        AppView.fuelReturn => 'Pump test & company use',
+        AppView.verifySubmission => 'Check shift accounts',
+        AppView.dailyCashCount => 'Safe count',
         AppView.expenseEntry => 'Record expense',
-        AppView.tankDip => 'Tank readings',
+        AppView.tankDip => 'Tank dips',
         AppView.fuelDelivery => 'Receive delivery',
         AppView.managerDashboard => 'Station overview',
         AppView.priceChange => 'Fuel prices',
-        AppView.salaryLedger => 'Payroll & differences',
-        AppView.bankDeposits => 'Deposit approvals',
-        AppView.creditCustomers => 'Customer accounts',
+        AppView.salaryLedger => 'Salaries & shortages',
+        AppView.bankDeposits => 'Lodgement approvals',
+        AppView.creditCustomers => 'Credit customers',
         AppView.companyReports => 'Financial overview',
-        AppView.stationSetup => 'Station configuration',
+        AppView.stationSetup => 'Tanks & pumps setup',
         AppView.staffManagement => 'People & access',
         AppView.companySetup => 'Company onboarding',
       };
@@ -1023,7 +1024,7 @@ class _AppShellState extends State<AppShell> {
         return PriceChangeScreen(
           onBack: () => setState(() => _currentView = _homeViewForRole()),
           onSuccess: () =>
-              setState(() => _currentView = AppView.managerDashboard),
+              setState(() => _currentView = _homeViewForRole()),
         );
 
       case AppView.salaryLedger:

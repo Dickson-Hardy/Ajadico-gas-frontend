@@ -275,7 +275,7 @@ class _AttendantSalaryLedgerScreenState
                       foregroundColor: Colors.white,
                       minimumSize: const Size(48, 48),
                     ),
-                    child: const Text('Waive Shortfall',
+                    child: const Text('Waive shortage',
                         style: TextStyle(fontSize: 13)),
                   )),
         ],
@@ -923,7 +923,7 @@ class _AttendantSalaryLedgerScreenState
                                         padding: const EdgeInsets.symmetric(
                                             horizontal: 14),
                                       ),
-                                      child: const Text('Waive Shortfall',
+                                      child: const Text('Waive shortage',
                                           style: TextStyle(fontSize: 13)),
                                     ),
                                     const SizedBox(width: 10),
@@ -1097,7 +1097,7 @@ class _AttendantSalaryLedgerScreenState
                               width: itemWidth,
                               tone: KpiTone.ok),
                           KpiCard(
-                              label: 'Shortfall Shifts Resolved',
+                              label: 'Shortage shifts resolved',
                               value: '$totalShortfallShifts Shifts',
                               width: itemWidth,
                               tone: KpiTone.bank),

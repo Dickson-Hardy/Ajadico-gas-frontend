@@ -353,7 +353,7 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
-                                          Text('Opening Dial (L)',
+                                          Text('Opening reading (L)',
                                               style: TextStyle(
                                                   fontSize: 13,
                                                   color: Theme.of(context)
@@ -377,7 +377,7 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
-                                          Text('Closing Dial (L) *',
+                                          Text('Closing reading (L) *',
                                               style: TextStyle(
                                                   fontSize: 13,
                                                   color: Theme.of(context)
@@ -508,7 +508,7 @@ class _ClosingReadingsScreenState extends State<ClosingReadingsScreen>
                       )
                     : const Icon(Icons.check_circle_outline),
                 onPressed: (_isSubmitting || _nozzles.isEmpty) ? null : _submit,
-                label: const Text('Save dials & proceed to remittance'),
+                label: const Text('Save readings and continue'),
               ),
             ),
             const SizedBox(width: AppSpacing.sm),

@@ -151,7 +151,7 @@ class _BankDepositVerificationScreenState
 
   Widget _buildRestrictedAccess() {
     return RestrictedAccessView(
-      title: 'Deposit approvals',
+      title: 'Lodgement approvals',
       message:
           'Dual-custody bank credit verification is limited to the Director role.',
       onBack: widget.onBack,
@@ -279,7 +279,7 @@ class _BankDepositVerificationScreenState
             backgroundColor: AppColors.bad,
             behavior: SnackBarBehavior.floating,
             content: Text(ok
-                ? 'Deposit flagged for review.'
+                ? 'Lodgement flagged for review.'
                 : 'Could not flag the deposit. Reconnect and retry.'),
           ),
         );
@@ -397,7 +397,7 @@ class _BankDepositVerificationScreenState
             tooltip: 'Back',
             icon: const Icon(Icons.arrow_back),
             onPressed: widget.onBack),
-        title: const Text('Deposit approvals'),
+        title: const Text('Lodgement approvals'),
         actions: [
           IconButton(
               tooltip: 'Refresh records',
@@ -508,7 +508,7 @@ class _BankDepositVerificationScreenState
                         ]),
                     const SizedBox(height: AppSpacing.lg),
                     WorkspaceSection(
-                      title: 'Deposit records',
+                      title: 'Lodgement records',
                       subtitle:
                           '${filtered.length} matching records · ${state.currentStationName}',
                       child: filtered.isEmpty

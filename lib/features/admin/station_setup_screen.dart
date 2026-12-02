@@ -432,13 +432,13 @@ class _StationSetupScreenState extends State<StationSetupScreen> {
             if (MediaQuery.sizeOf(context).width < 600)
               IconButton(
                 icon: const Icon(Icons.alt_route, color: AppColors.amber),
-                tooltip: 'Execute Manifold Switch',
+                tooltip: 'Switch supplying tank',
                 onPressed: () => TankChangeoverDialog.show(context, state),
               )
             else
               TextButton.icon(
                 icon: const Icon(Icons.alt_route, color: AppColors.amber),
-                label: const Text('Execute Manifold Switch',
+                label: const Text('Switch supplying tank',
                     style: TextStyle(
                         color: AppColors.primary, fontWeight: FontWeight.w600)),
                 onPressed: () => TankChangeoverDialog.show(context, state),
@@ -854,7 +854,7 @@ class _StationSetupScreenState extends State<StationSetupScreen> {
                           isNormal
                               ? 'Normal Baseline'
                               : (isModerate
-                                  ? 'Moderate Variance'
+                                  ? 'Moderate difference'
                                   : 'Audit Alert'),
                           style: TextStyle(
                             fontSize: 11,
@@ -1098,7 +1098,7 @@ class _StationSetupScreenState extends State<StationSetupScreen> {
             ),
             OutlinedButton.icon(
               icon: const Icon(Icons.price_change_outlined, size: 18),
-              label: const Text('Authorize Price Change'),
+              label: const Text('Apply price change'),
               style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute(
@@ -1240,7 +1240,7 @@ class _StationSetupScreenState extends State<StationSetupScreen> {
                   tealTone.$2,
                 ),
                 _buildSummaryBadge(
-                  state.hasInterlockedTanks ? 'Interlocked' : 'Fixed Dedicated',
+                  state.hasInterlockedTanks ? 'Connected tanks' : 'Fixed Dedicated',
                   'Piping mode',
                   state.hasInterlockedTanks ? amberTone.$1 : tealTone.$1,
                   state.hasInterlockedTanks ? amberTone.$2 : tealTone.$2,

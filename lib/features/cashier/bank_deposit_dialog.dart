@@ -45,7 +45,7 @@ extension DepositLifecycleStateX on DepositLifecycleState {
       case DepositLifecycleState.prepared:
         return 'Cash counted in station safe; destination and bearer assigned.';
       case DepositLifecycleState.handedToBank:
-        return 'Safe debited; cash dispatched with custody bearer.';
+        return 'Cash taken from the safe and sent to the bank.';
       case DepositLifecycleState.awaitingConfirmation:
         return 'Stamped bank teller attached; awaiting commercial bank credit alert.';
       case DepositLifecycleState.confirmed:
@@ -274,7 +274,7 @@ class _BankDepositDialogState extends State<BankDepositDialog> {
                 Icon(Icons.warning_amber_rounded,
                     color: dlgDark ? AppColors.darkWarnInk : AppColors.warn),
                 const SizedBox(width: AppSpacing.xs),
-                const Text('Deposit Exceeds Safe Cash'),
+                const Text('More than the cash in the safe'),
               ],
             ),
             content: Text(
@@ -411,7 +411,7 @@ class _BankDepositDialogState extends State<BankDepositDialog> {
       child: Dialog.fullscreen(
         child: OperationalFormScaffold(
           stationName: state.currentStationName,
-          taskTitle: 'Cash for bank deposit',
+          taskTitle: 'Cash for bank lodgement',
           guidance: const [
             'Choose the cash amount, bank account and person taking it to the bank.',
             'Record the handover and attach its evidence.',
@@ -422,7 +422,7 @@ class _BankDepositDialogState extends State<BankDepositDialog> {
                 icon: const Icon(Icons.close),
                 tooltip: 'Close',
                 onPressed: _requestClose),
-            title: const Text('Cash for bank deposit'),
+            title: const Text('Cash for bank lodgement'),
             actions: [
               IconButton(
                 icon: Icon(
@@ -854,7 +854,7 @@ class _BankDepositDialogState extends State<BankDepositDialog> {
         const SizedBox(height: AppSpacing.md),
 
         // Depositor / Bearer
-        Text('Custody Bearer / Depositor *',
+        Text('Person taking the cash to the bank *',
             style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.bold,
@@ -989,7 +989,7 @@ class _BankDepositDialogState extends State<BankDepositDialog> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         PriorityActionCard(
-          title: 'Ready to Record Bank Deposit',
+          title: 'Ready to record bank lodgement',
           description:
               'Review the reconciliation summary below before debiting the station safe.',
           actionLabel: 'Save cash handover',
@@ -1038,7 +1038,7 @@ class _BankDepositDialogState extends State<BankDepositDialog> {
                   isBold: true, valueColor: scheme.primary),
               _summaryRow('Target Account:',
                   _selectedBank.isEmpty ? 'Not specified' : _selectedBank),
-              _summaryRow('Custody Bearer:', _selectedBearer),
+              _summaryRow('Taken to bank by:', _selectedBearer),
               _summaryRow(
                   'Teller Ref No.:',
                   _tellerController.text.trim().isEmpty

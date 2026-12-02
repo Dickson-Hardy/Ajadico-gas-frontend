@@ -817,13 +817,15 @@ class _CompanyReportsScreenState extends State<CompanyReportsScreen> {
     final agoStock = tanks
         .where((t) => t.product == 'AGO')
         .fold(0.0, (sum, t) => sum + t.physicalDip);
-    final attention = tanks.where((t) => t.isLowStock || t.hasDeficit).length;
+    final attention =
+        tanks.where((t) => t.isLowStock || state.dipCheckFlagged(t)).length;
     final periodLabel = _reportRange == null
         ? 'Loaded records'
         : '${_dateLabel(_reportRange!.start)} – ${_dateLabel(_reportRange!.end)}';
 
     final unbalancedShifts = submissions.where((s) => !s.isBalanced).toList();
-    final lowTanks = tanks.where((t) => t.isLowStock || t.hasDeficit).toList();
+    final lowTanks =
+        tanks.where((t) => t.isLowStock || state.dipCheckFlagged(t)).toList();
     final pendingAdjustments = pumpEntries.where((p) => p.isPending).toList();
     final totalFlagged = pending.length +
         unbalancedShifts.length +
