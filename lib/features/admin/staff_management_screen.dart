@@ -1502,7 +1502,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen>
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                'Attendants, cashiers and branch managers can sign in with this PIN at their assigned station. Their account role determines access. Directors use an email code.',
+                                'Attendants, cashiers and branch managers can sign in with this PIN at their assigned station. Their account role determines access. Directors and managers sign in under Management with their email and password.',
                                 style: TextStyle(
                                     fontSize: 11,
                                     color: dlgScheme.onSurfaceVariant),

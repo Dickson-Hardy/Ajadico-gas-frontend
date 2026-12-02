@@ -36,17 +36,13 @@ class _LoginScreenState extends State<LoginScreen> {
   final _pinFocus = FocusNode();
   final _password = TextEditingController();
   final _passwordFocus = FocusNode();
-  bool _usePassword = true;
   bool _obscurePassword = true;
   bool _loading = true;
   bool _busy = false;
-  bool _obscure = true;
   bool _submitted = false;
   DeviceMode? _selection;
   String? _selectedStationId;
   String? _error;
-  String? _codeEmail;
-  DateTime? _resendAfter;
 
   bool get _stationMode => _preferences.mode == DeviceMode.station;
   bool get _settingUp => _preferences.mode == null;
@@ -126,9 +122,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _identity.clear();
       _pin.clear();
       _password.clear();
-      _codeEmail = null;
       _obscurePassword = true;
-      _obscure = true;
       _submitted = false;
       _applyStationContext();
       FocusManager.instance.primaryFocus?.unfocus();
@@ -246,81 +240,41 @@ class _LoginScreenState extends State<LoginScreen> {
       _error = null;
     });
     try {
-      if (_usePassword) {
-        final email = _identity.text.trim().toLowerCase();
-        final password = _password.text;
-        final user = await repo.signInManagementWithPassword(
-          email: email,
-          password: password,
-        );
-        _password.clear();
-        if (!mounted) {
-          await repo.endAuthenticatedSession();
-          return;
-        }
-        if (user.role == UserRole.manager) {
-          final stations = _state.stations.where((s) => s.id == user.stationId);
-          if (stations.isEmpty || _state.isSyncingWithRemote) {
-            await repo.endAuthenticatedSession();
-            throw StateError('Station assignment unavailable.');
-          }
-          _state.switchStation(stations.first);
-        }
-        widget.onLoginSuccess(user);
-      } else {
-        if (_codeEmail == null) {
-          if (_resendAfter != null && DateTime.now().isBefore(_resendAfter!)) {
-            setState(() => _error =
-                'Please wait one minute before requesting another code.');
-            return;
-          }
-          final email = _identity.text.trim().toLowerCase();
-          await repo.requestManagementCode(email);
-          if (!mounted) return;
-          setState(() {
-            _codeEmail = email;
-            _resendAfter = DateTime.now().add(const Duration(minutes: 1));
-            _submitted = false;
-            _pin.clear();
-          });
-          _pinFocus.requestFocus();
-        } else {
-          final user = await repo.verifyManagementCode(_codeEmail!, _pin.text);
-          _pin.clear();
-          if (!mounted) {
-            await repo.endAuthenticatedSession();
-            return;
-          }
-          if (user.role == UserRole.manager) {
-            final stations =
-                _state.stations.where((s) => s.id == user.stationId);
-            if (stations.isEmpty || _state.isSyncingWithRemote) {
-              await repo.endAuthenticatedSession();
-              throw StateError('Station assignment unavailable.');
-            }
-            _state.switchStation(stations.first);
-          }
-          widget.onLoginSuccess(user);
-        }
+      final email = _identity.text.trim().toLowerCase();
+      final password = _password.text;
+      final user = await repo.signInManagementWithPassword(
+        email: email,
+        password: password,
+      );
+      _password.clear();
+      if (!mounted) {
+        await repo.endAuthenticatedSession();
+        return;
       }
+      if (user.role == UserRole.manager) {
+        final stations = _state.stations.where((s) => s.id == user.stationId);
+        if (stations.isEmpty || _state.isSyncingWithRemote) {
+          await repo.endAuthenticatedSession();
+          throw StateError('Station assignment unavailable.');
+        }
+        _state.switchStation(stations.first);
+      }
+      widget.onLoginSuccess(user);
     } on AuthException catch (e) {
       if (mounted) {
         final msg = e.message.toLowerCase();
         if (msg.contains('invalid login credentials') ||
             msg.contains('invalid credentials')) {
           setState(() => _error =
-              'Invalid email or password. Please verify your credentials or sign in with an email code.');
+              'Invalid email or password. Check your details, or ask your director to reset your password.');
         } else {
           setState(() => _error = e.message);
         }
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _error = _usePassword
-            ? 'Could not sign in with password. Check your credentials or sign in with an email code.'
-            : (_codeEmail == null
-                ? 'Could not request a code. Check your connection or ask your administrator to confirm your invitation.'
-                : 'Could not sign in. Check the code, or ask your administrator to confirm your verified account and station assignment.'));
+        setState(() => _error =
+            'Could not sign in. Check your connection, or ask your director to confirm your account and station assignment.');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -352,8 +306,8 @@ class _LoginScreenState extends State<LoginScreen> {
               content: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 400),
                 child: Text(_stationMode
-                    ? 'Attendants, cashiers and managers use their registered name, staff ID or phone number and PIN at their assigned station. Ask your administrator to check your account or reset your PIN. Directors use Email code.'
-                    : 'Managers and directors can use an invited email linked to their active account. Cashiers and attendants use Staff PIN. Managers can also use Staff PIN at their assigned station. There is no default password or master PIN.'),
+                    ? 'Attendants, cashiers and managers use their registered name, staff ID or phone number and PIN at their assigned station. Ask your administrator to check your account or reset your PIN. Directors and managers can use Management sign-in with their email and password.'
+                    : 'Managers and directors sign in with their work email and password. Your director can reset a forgotten password. Cashiers and attendants use Staff PIN. Managers can also use Staff PIN at their assigned station. There is no default password or master PIN.'),
               ),
               actions: [
                 TextButton(
@@ -649,15 +603,11 @@ class _LoginScreenState extends State<LoginScreen> {
         key: const ValueKey('login-identity'),
         controller: _identity,
         focusNode: _identityFocus,
-        enabled: enabled && (_stationMode || _codeEmail == null),
+        enabled: enabled,
         style: const TextStyle(fontSize: 16),
         autocorrect: false,
         textCapitalization: TextCapitalization.none,
-        textInputAction: !_stationMode && _usePassword
-            ? TextInputAction.next
-            : (!_stationMode && _codeEmail == null
-                ? TextInputAction.done
-                : TextInputAction.next),
+        textInputAction: TextInputAction.next,
         autofillHints: _stationMode
             ? null
             : const [AutofillHints.username, AutofillHints.email],
@@ -668,10 +618,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 ? 'Your registered name, staff ID or phone'
                 : 'Enter your work email'),
         onFieldSubmitted: (_) {
-          if (!_stationMode && _usePassword) {
+          if (!_stationMode) {
             _passwordFocus.requestFocus();
-          } else if (!_stationMode && _codeEmail == null) {
-            _signIn();
           } else {
             _pinFocus.requestFocus();
           }
@@ -687,7 +635,7 @@ class _LoginScreenState extends State<LoginScreen> {
           if (_error != null) setState(() => _error = null);
         },
       ),
-      if (!_stationMode && _usePassword) ...[
+      if (!_stationMode) ...[
         const SizedBox(height: AppSpacing.md),
         _fieldLabel('Password'),
         const SizedBox(height: AppSpacing.xs),
@@ -723,9 +671,9 @@ class _LoginScreenState extends State<LoginScreen> {
           },
         ),
       ],
-      if (_stationMode || (!_usePassword && _codeEmail != null)) ...[
-        SizedBox(height: _stationMode ? 16 : 20),
-        _fieldLabel(_stationMode ? 'Personal PIN' : 'Email verification code'),
+      if (_stationMode) ...[
+        const SizedBox(height: 16),
+        _fieldLabel('Personal PIN'),
         const SizedBox(height: AppSpacing.xs),
         TextFormField(
           key: const ValueKey('login-pin'),
@@ -733,81 +681,26 @@ class _LoginScreenState extends State<LoginScreen> {
           focusNode: _pinFocus,
           enabled: enabled,
           style: const TextStyle(fontSize: 16),
-          obscureText: _stationMode || _obscure,
+          obscureText: true,
           enableSuggestions: false,
-          autofillHints:
-              _stationMode ? null : const [AutofillHints.oneTimeCode],
           autocorrect: false,
-          enableInteractiveSelection: !_stationMode,
-          keyboardType:
-              _stationMode ? TextInputType.none : TextInputType.number,
+          enableInteractiveSelection: false,
+          keyboardType: TextInputType.none,
           textInputAction: TextInputAction.done,
           inputFormatters: [
             FilteringTextInputFormatter.digitsOnly,
             LengthLimitingTextInputFormatter(8)
           ],
-          decoration: InputDecoration(
-              hintText: _stationMode
-                  ? 'Enter PIN using the keypad'
-                  : 'Code from your email',
-              suffixIcon: _stationMode
-                  ? null
-                  : IconButton(
-                      tooltip: _obscure ? 'Show code' : 'Hide code',
-                      onPressed: enabled
-                          ? () => setState(() => _obscure = !_obscure)
-                          : null,
-                      icon: Icon(_obscure
-                          ? Icons.visibility_outlined
-                          : Icons.visibility_off_outlined))),
-          validator: (value) => value == null ||
-                  (_stationMode
-                      ? !RegExp(r'^\d{4,8}$').hasMatch(value)
-                      : !ManagementCredentials.validCode(value))
-              ? (_stationMode
+          decoration:
+              const InputDecoration(hintText: 'Enter PIN using the keypad'),
+          validator: (value) =>
+              value == null || !RegExp(r'^\d{4,8}$').hasMatch(value)
                   ? 'Enter your 4–8 digit PIN.'
-                  : 'Enter the 6–8 digit email code.')
-              : null,
+                  : null,
           onFieldSubmitted: (_) => _signIn(),
           onChanged: (_) {
             if (_error != null) setState(() => _error = null);
           },
-        ),
-      ],
-      if (!_stationMode && !_usePassword && _codeEmail != null) ...[
-        const SizedBox(height: AppSpacing.sm),
-        _message(
-            'If this email has an invited account, a code has been sent. Check your inbox and spam folder.'),
-        TextButton(
-            onPressed: _busy
-                ? null
-                : () => setState(() {
-                      _codeEmail = null;
-                      _pin.clear();
-                      _submitted = false;
-                      _error = null;
-                    }),
-            child: const Text('Change email or request another code')),
-      ],
-      if (!_stationMode) ...[
-        const SizedBox(height: AppSpacing.xs),
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton(
-            onPressed: _busy
-                ? null
-                : () => setState(() {
-                      _usePassword = !_usePassword;
-                      _codeEmail = null;
-                      _pin.clear();
-                      _password.clear();
-                      _error = null;
-                      _submitted = false;
-                    }),
-            child: Text(_usePassword
-                ? 'Sign in with email code instead'
-                : 'Sign in with password instead'),
-          ),
         ),
       ],
     ];
@@ -839,11 +732,7 @@ class _LoginScreenState extends State<LoginScreen> {
         _message(_error!, error: true)
       ],
       SizedBox(height: _stationMode ? (twoColumn ? 12 : 16) : 24),
-      _primaryButton(
-          !_stationMode && !_usePassword && _codeEmail == null
-              ? 'Send sign-in code'
-              : 'Sign in',
-          enabled ? _signIn : null),
+      _primaryButton('Sign in', enabled ? _signIn : null),
       TextButton(
           onPressed: _busy ? null : _accessHelp,
           child: const Text('Need access help?')),
@@ -899,14 +788,10 @@ class _LoginScreenState extends State<LoginScreen> {
           _heading(
               _stationMode
                   ? 'Sign in with your PIN'
-                  : (_usePassword
-                      ? 'Management sign-in'
-                      : 'Sign in with email code'),
+                  : 'Management sign-in',
               _stationMode
                   ? 'For attendants, cashiers and branch managers. Select your station, then enter your staff identity and PIN.'
-                  : (_usePassword
-                      ? 'For directors and branch managers. Enter your registered work email and password.'
-                      : 'For directors and managers with an invited work email. Enter your email to receive a sign-in code.')),
+                  : 'For directors and branch managers. Enter your registered work email and password.'),
           SizedBox(height: _stationMode ? (twoColumn ? 16 : 20) : 28),
           if (twoColumn)
             Row(

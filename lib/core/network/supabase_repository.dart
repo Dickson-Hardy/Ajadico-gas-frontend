@@ -442,13 +442,6 @@ class SupabaseRepository {
   // AUTHENTICATION & PROFILES (Â§2.1â€“Â§2.4)
   // ---------------------------------------------------------------------------
 
-  /// Only existing, administrator-invited accounts can request a code.
-  Future<void> requestManagementCode(String email) async {
-    if (!_isConnected) throw StateError('Connect to request a sign-in code.');
-    await client.auth.signInWithOtp(
-        email: email.trim().toLowerCase(), shouldCreateUser: false);
-  }
-
   /// Kiosk unlock never replaces the attendant's shared-client token.
   SupabaseRepository managementVerifier() {
     if (!_isConnected) throw StateError('Authentication unavailable.');
@@ -525,41 +518,6 @@ class SupabaseRepository {
         throw StateError(
             'No active management account is linked to this user.');
       }
-      final row = Map<String, dynamic>.from(raw as Map);
-      final role = row['role'];
-      if (row['is_active'] != true ||
-          (role != 'manager' && role != 'director') ||
-          row['auth_user_id'] != response.user!.id) {
-        throw StateError('No active management account is linked.');
-      }
-      return UserProfile(
-        id: row['id'] as String,
-        displayName: row['display_name'] as String,
-        fullName: row['full_name'] as String,
-        role: role == 'director' ? UserRole.director : UserRole.manager,
-        stationName: row['station_name'] as String? ?? '',
-        stationId: row['station_id'] as String?,
-        cashierEnabled: row['cashier_enabled'] == true,
-        isActive: true,
-      );
-    } catch (_) {
-      await endAuthenticatedSession();
-      rethrow;
-    }
-  }
-
-  Future<UserProfile> verifyManagementCode(String email, String code) async {
-    if (!_isConnected) throw StateError('Connect to verify your sign-in code.');
-    try {
-      final response = await client.auth.verifyOTP(
-          email: email.trim().toLowerCase(),
-          token: code.trim(),
-          type: OtpType.email);
-      if (response.session == null || response.user?.emailConfirmedAt == null) {
-        throw StateError('Email verification required.');
-      }
-      // Server-owned mapping, never role/email supplied by the login form.
-      final raw = await client.rpc('current_staff_profile');
       final row = Map<String, dynamic>.from(raw as Map);
       final role = row['role'];
       if (row['is_active'] != true ||

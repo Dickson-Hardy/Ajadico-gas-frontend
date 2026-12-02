@@ -1,31 +1,56 @@
 # Backend
 
-The server for this app is being rebuilt in Rust, in its own **private**
-repository: [Onahi7/Ajadico-gas-backend](https://github.com/Onahi7/Ajadico-gas-backend).
-It is separate on purpose: it holds the business rules and deployment setup,
-deploys on its own schedule, and should not be readable by everyone.
+The app's backend is self-hosted, in its own **private** repository:
+[Onahi7/Ajadico-gas-backend](https://github.com/Onahi7/Ajadico-gas-backend).
 
-## Where things stand
+## How the app reaches it
 
-* **This app still talks to Supabase.** Nothing in `lib/` has changed to use the
-  new server yet, and `supabase/` here remains the live backend's source until
-  the switch-over is finished.
-* **The new backend** already covers sign-in (tablet PIN and management),
-  branch and role access, pump prices (managers for their own station,
-  directors for any), tanks and the stock ledger, the dip-to-dip check, credit
-  customers with the per-customer requisition slip rule, and staff creation.
-  Shifts, cash handover, deliveries, expenses, salaries, reports and evidence
-  storage are not built yet.
+The app still uses the Supabase client library, unchanged. The backend speaks
+the same protocol for what the app uses:
 
-## How the two meet
+| App call | Served by |
+|---|---|
+| `client.from(...)`, `client.rpc(...)` | PostgREST, on the same schema and row-level security as before |
+| `auth.signInWithPassword`, `refreshSession`, `signOut` | the backend's gateway |
+| `functions.invoke('tablet-login')` (staff PIN) | the gateway |
+| `storage.from(bucket)` uploads, signed links, deletes | the gateway; files on the server's disk |
 
-The only contract is the API description the server publishes at
-`/api/v1/openapi.json`. The plan is to generate the app's Dart client from it,
-add an `ApiRepository` next to the existing Supabase repository, and move the
-app over one screen at a time. Details and the migration path are in the
-backend repository's `docs/adr/0001-rust-backend.md`.
+So switching is a build setting, not a code change: build with the server's
+address and public key in place of the Supabase ones.
 
-## Deploying the server
+```bash
+flutter build apk --release \
+  --dart-define=SUPABASE_URL=https://13-40-31-116.sslip.io \
+  --dart-define=SUPABASE_ANON_KEY=<printed by the server's setup or import script>
+```
 
-On a fresh Ubuntu server: clone the backend repository and run
-`sudo bash deploy/setup.sh`. Its `deploy/README.md` covers Lightsail specifics.
+In CI, set the same two values as the `SUPABASE_URL` and `SUPABASE_ANON_KEY`
+secrets of the GitHub `production` environment (and in Codemagic). The names
+stay the same; only the values change. The server's address must be `https://`.
+
+## Sign-in
+
+* **Management** (directors, managers): email and password only. Email codes
+  were removed from the login screen and the tablet's management unlock, because
+  the self-hosted backend sends no email. A director or manager without a
+  password gets one from the server: `sudo bash deploy/set-password.sh EMAIL`.
+* **Staff** (attendants, cashiers, managers on the tablet): PIN, unchanged.
+
+## Schema changes
+
+The schema stays in `supabase/` here (migrations, `schema.sql`,
+`backend_bootstrap.sql`). The backend repository holds a copy in `db/schema`
+with the order production applies them in; copy new migration files there when
+they are added. See its README, "Changing the schema".
+
+## Not carried over
+
+Supabase Realtime, email, and Edge Functions other than `tablet-login`
+(including push notifications) are not provided by the self-hosted backend.
+
+## Deploying and switching
+
+The backend repository's `deploy/README.md` walks through it: set up the
+server, turn on HTTPS, import the data from Supabase once (stations, staff,
+records, sign-in accounts and photos), set management passwords, then rebuild
+and reinstall the app.

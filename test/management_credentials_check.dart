@@ -19,10 +19,5 @@ void main() {
   ]) {
     check(!ManagementCredentials.validEmail(value));
   }
-  check(ManagementCredentials.validCode('123456'));
-  check(ManagementCredentials.validCode('12345678'));
-  for (final value in ['', '1234', '123456789', '12ab56', '123 456']) {
-    check(!ManagementCredentials.validCode(value));
-  }
   print('$checks management credential checks passed');
 }
