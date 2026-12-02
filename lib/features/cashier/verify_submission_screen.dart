@@ -307,9 +307,7 @@ class _VerifySubmissionScreenState extends State<VerifySubmissionScreen>
         title:
             'Confirm ${pendingDropsForAttendant.length} earlier cash handover(s)',
         description:
-            'Attendant has ${CurrencyFormatter.formatNaira(pendingTotal)} in pending mid-shift cash drops awaiting safe receipt. Accept them into the safe before finalizing shift verification.',
-        blockerReason:
-            'Confirm that you received the earlier cash before verifying this account.',
+            'Attendant has ${CurrencyFormatter.formatNaira(pendingTotal)} in pending mid-shift cash drops awaiting safe receipt. Confirm you received this cash before verifying this account.',
         actionLabel: 'View cash to confirm',
         onAction: () => setState(() => _showItemizedDrops = true),
       );
@@ -317,13 +315,11 @@ class _VerifySubmissionScreenState extends State<VerifySubmissionScreen>
 
     if (missingEvidence) {
       return PriorityActionCard(
-        status: PriorityCardStatus.blocked,
+        status: PriorityCardStatus.actionRequired,
         title: 'Payment evidence is missing',
         description:
-            'POS or transfer payments were entered without supporting receipt photos.',
-        blockerReason:
-            'Add the relevant POS or transfer evidence before verification.',
-        actionLabel: 'Add an evidence note',
+            'POS or transfer payments were entered without receipt photos, so this account cannot be verified yet. Ask the attendant to attach the receipts to their handover, or write a note and save the shift as unresolved.',
+        actionLabel: 'Write a note',
         onAction: _focusRemarks,
       );
     }
@@ -1450,11 +1446,15 @@ class _VerifySubmissionScreenState extends State<VerifySubmissionScreen>
                         : 'Verify account'),
                   ));
 
-              final flagBtn = ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.bad,
-                  foregroundColor: Colors.white,
-                  disabledForegroundColor: Colors.white70,
+              // Secondary, outlined: flagging must never outweigh verifying.
+              final flagTone =
+                  Theme.of(context).brightness == Brightness.dark
+                      ? AppColors.darkBadInk
+                      : AppColors.bad;
+              final flagBtn = OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: flagTone,
+                  side: BorderSide(color: flagTone),
                   minimumSize: const Size(0, 48),
                 ),
                 icon: const Icon(Icons.flag),

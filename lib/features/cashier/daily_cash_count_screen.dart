@@ -89,6 +89,22 @@ class _DailyCashCountScreenState extends State<DailyCashCountScreen> {
       return;
     }
 
+    // An untouched form must never be saved as a verified ₦0 count. A real
+    // empty safe is recorded by entering 0 in at least one note row.
+    final anyRowEntered =
+        _controllers.values.any((c) => c.text.trim().isNotEmpty);
+    if (!anyRowEntered) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppColors.bad,
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+              'Enter how many of each note you counted. If the safe is empty, enter 0 for at least one note.'),
+        ),
+      );
+      return;
+    }
+
     final counted = state.totalCountedCash;
     final expected = state.expectedClosingCash;
     final diff = state.cashDrawerVariance;
@@ -136,7 +152,7 @@ class _DailyCashCountScreenState extends State<DailyCashCountScreen> {
             TextButton(
               onPressed: () => Navigator.pop(ctx),
               style: TextButton.styleFrom(minimumSize: const Size(0, 48)),
-              child: const Text('Keep Counting'),
+              child: const Text('Keep counting'),
             ),
             ElevatedButton(
               onPressed: () async {
@@ -176,7 +192,7 @@ class _DailyCashCountScreenState extends State<DailyCashCountScreen> {
                 }
               },
               style: ElevatedButton.styleFrom(minimumSize: const Size(0, 48)),
-              child: const Text('Save Cash Count'),
+              child: const Text('Save cash count'),
             ),
           ],
         );

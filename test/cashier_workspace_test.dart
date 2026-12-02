@@ -200,6 +200,17 @@ void main() {
     expect(find.text('Expected cash balance'), findsOneWidget);
     expect(find.text('Counted in safe'), findsOneWidget);
 
+    // An untouched count must not reach the "verified, balanced" confirmation.
+    final saveCount = find.widgetWithText(ElevatedButton, 'Save cash count');
+    await tester.ensureVisible(saveCount);
+    await tester.tap(saveCount);
+    await tester.pump();
+    expect(find.text('Confirm physical cash count'), findsNothing);
+    expect(
+        find.textContaining('Enter how many of each note you counted'),
+        findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+
     // Test DailyCashCountScreen at 320px with 1.3 text scale (no overflow)
     await mountWidget(
       DailyCashCountScreen(onBack: () {}),

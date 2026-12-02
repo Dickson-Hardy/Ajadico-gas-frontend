@@ -19,6 +19,7 @@ import '../../core/utils/date_time_formatter.dart';
 import '../../core/widgets/kpi_card.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/widgets/operational_layout.dart';
+import '../../core/offline/offline_sync_service.dart';
 
 class ManagerDashboardScreen extends StatefulWidget {
   final VoidCallback onOpenVerificationQueue;
@@ -1459,30 +1460,60 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
               ),
             ],
           );
-          final freshnessText = Row(
-            children: [
-              Icon(
-                Icons.circle,
-                size: 8,
-                color: state.isSyncingWithRemote
-                    ? AppColors.warn
-                    : (scopeDark ? AppColors.darkOkInk : AppColors.ok),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  state.isSyncingWithRemote
-                      ? 'Syncing offline records...'
-                      : 'Live Feed · Operational State Current',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: scopeDark ? AppColors.darkMuted : AppColors.muted,
-                    fontWeight: FontWeight.w500,
-                  ),
-                  overflow: TextOverflow.ellipsis,
+          final sync = OfflineSyncService.instance;
+          final freshnessText = ListenableBuilder(
+            listenable: sync,
+            builder: (context, _) {
+              final pending = sync.pendingCount;
+              final syncing = state.isSyncingWithRemote || sync.isSyncing;
+              final String label;
+              final Color dotColor;
+              if (!sync.isOnline) {
+                label = pending > 0
+                    ? 'Offline · showing last saved data · $pending queued'
+                    : 'Offline · showing last saved data';
+                dotColor = AppColors.warn;
+              } else if (syncing) {
+                label = 'Syncing offline records...';
+                dotColor = AppColors.warn;
+              } else if (pending > 0) {
+                label = 'Online · $pending records waiting to sync';
+                dotColor = AppColors.warn;
+              } else {
+                label = 'Online · all records synced';
+                dotColor = scopeDark ? AppColors.darkOkInk : AppColors.ok;
+              }
+              final offline = !sync.isOnline;
+              return Semantics(
+                liveRegion: true,
+                child: Row(
+                  children: [
+                    Icon(offline ? Icons.wifi_off_rounded : Icons.circle,
+                        size: offline ? 14 : 8, color: dotColor),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: offline
+                              ? (scopeDark
+                                  ? AppColors.darkWarnInk
+                                  : AppColors.warnInk)
+                              : (scopeDark
+                                  ? AppColors.darkMuted
+                                  : AppColors.muted),
+                          fontWeight:
+                              offline ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ],
+              );
+            },
           );
           if (isNarrow) {
             return Column(
